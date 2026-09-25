@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.8.0
+- **"Who is using Claude Code?"** prompt when VS Code opens and after time away (`tagTeam.askOnStartup`, `tagTeam.askOnReturnMinutes`).
+- **Keyboard shortcuts:** Ctrl+Alt+A opens the account list, and Ctrl+Alt+Shift+A switches back to the previous account.
+- **Usage alerts** at configurable thresholds, a notice when the 5-hour window frees up, and a countdown in the status bar above 80%.
+- **Suggestions within the same person:** when an account hits its limit, Tag Team suggests another account of the same owner (new **Set owner** action).
+- **PIN auto-lock** after time away from every VS Code window, plus **Lock now** and **Unlock**.
+- **Private history per account** (opt-in): conversations, prompt history, checkpoints, plans and todos are kept separate. Nothing is deleted, and turning it off restores the history.
+- **Close Claude Code sessions** from the sidebar or when switching (`openSessionsOnSwitch: terminate`).
+- **Per-project preferred account** (`tagTeam.preferredAccount`).
+- **Time used per account** over the last 7 days, shown in the sidebar.
+- **Diagnostics** report with no tokens and masked emails, and a clear warning if Claude Code's file format changes.
+- **English UI** with a pt-BR translation, and a **Get started** walkthrough.
+- **CI:** unit tests on Linux, macOS and Windows, plus end-to-end tests in a real VS Code, all required before publishing.
+
 ## 0.7.0
 - New sidebar: the active account is shown as a card with large 5h/weekly usage bars and live reset countdowns. Other accounts get compact cards with mini bars, a PIN lock icon, login expiry, a **Use** button and a **⋯** actions menu.
 - Banners for a swapped login (with **Fix**), an unsaved active account (with **Save**) and expired logins (with **Log in again**).

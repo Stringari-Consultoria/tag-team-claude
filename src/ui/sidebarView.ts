@@ -8,6 +8,8 @@ export type SidebarMessage =
   | { type: 'switch'; id: string }
   | { type: 'actions'; id: string }
   | { type: 'login'; id: string }
+  | { type: 'unlock' }
+  | { type: 'closeSessions' }
   | { type: 'add' }
   | { type: 'saveCurrent' }
   | { type: 'repair' }
@@ -18,6 +20,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
   static readonly viewId = 'tagTeam.list';
   private view: vscode.WebviewView | undefined;
   private model: ViewModel | undefined;
+  private extras: { strings: Record<string, string>; locale: string } | undefined;
   private readonly disposables: vscode.Disposable[] = [];
 
   constructor(
@@ -40,13 +43,14 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     );
   }
 
-  update(model: ViewModel): void {
+  update(model: ViewModel, extras: { strings: Record<string, string>; locale: string }): void {
     this.model = model;
+    this.extras = extras;
     this.post();
   }
 
   private post(): void {
-    if (this.view?.visible && this.model) void this.view.webview.postMessage({ type: 'model', model: this.model });
+    if (this.view?.visible && this.model) void this.view.webview.postMessage({ type: 'model', model: this.model, ...this.extras });
   }
 
   private html(webview: vscode.Webview, media: vscode.Uri): string {
@@ -54,7 +58,7 @@ export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.D
     const css = webview.asWebviewUri(vscode.Uri.joinPath(media, 'sidebar.css'));
     const js = webview.asWebviewUri(vscode.Uri.joinPath(media, 'sidebar.js'));
     return `<!DOCTYPE html>
-<html lang="pt-BR">
+<html lang="${vscode.env.language}">
 <head>
   <meta charset="UTF-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}'; img-src ${webview.cspSource} data:;">

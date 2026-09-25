@@ -8,6 +8,11 @@ import { UsageService } from '../src/core/usageService';
 import { createTokenRefresher, type RefreshTokens } from '../src/core/tokenRefresh';
 import { KeepAlive } from '../src/core/keepAlive';
 import { withFileLock } from '../src/core/fileLock';
+import { alertKey, resetReminderAt, suggestAlternative, thresholdAlerts } from '../src/core/alerts';
+import { ActivityLog, dayKey } from '../src/core/activity';
+import { terminateClaudeProcesses } from '../src/core/processGuard';
+import { PRIVATE_ITEMS, PrivateHistory, PrivateHistoryError } from '../src/core/privateHistory';
+import { redactEmail } from '../src/core/diagnostics';
 import { buildViewModel, hueOf, initialsOf, usageLevel } from '../src/ui/viewModel';
 import { resolveClaudePaths, type ClaudePaths } from '../src/core/paths';
 import { fromProc, parsePs, parseTasklist } from '../src/core/processGuard';
@@ -42,6 +47,7 @@ function account(tag: string, org: string): OauthAccount {
   return { accountUuid: `uuid-${tag}`, emailAddress: `${tag}@example.com`, organizationUuid: org, displayName: tag };
 }
 
+const isWindows = process.platform === 'win32';
 let home: string;
 let paths: ClaudePaths;
 
@@ -63,17 +69,17 @@ afterEach(async () => {
 describe('resolveClaudePaths', () => {
   it('usa ~/.claude e ~/.claude.json por padrão', () => {
     expect(resolveClaudePaths({}, '/h')).toEqual({
-      configDir: '/h/.claude',
-      credentialsFile: '/h/.claude/.credentials.json',
-      globalConfigFile: '/h/.claude.json',
+      configDir: path.join('/h', '.claude'),
+      credentialsFile: path.join('/h', '.claude', '.credentials.json'),
+      globalConfigFile: path.join('/h', '.claude.json'),
     });
   });
 
   it('respeita CLAUDE_CONFIG_DIR', () => {
     expect(resolveClaudePaths({ CLAUDE_CONFIG_DIR: '/cfg' }, '/h')).toEqual({
       configDir: '/cfg',
-      credentialsFile: '/cfg/.credentials.json',
-      globalConfigFile: '/cfg/.claude.json',
+      credentialsFile: path.join('/cfg', '.credentials.json'),
+      globalConfigFile: path.join('/cfg', '.claude.json'),
     });
   });
 });
@@ -89,7 +95,7 @@ describe('patchOauthAccount', () => {
     expect(after.projects).toEqual({ '/x': { allowedTools: [] } });
     expect(after.numStartups).toBe(7);
     expect(after.oauthAccount.emailAddress).toBe('b@example.com');
-    expect((await fs.stat(paths.globalConfigFile)).mode & 0o777).toBe(0o644);
+    if (!isWindows) expect((await fs.stat(paths.globalConfigFile)).mode & 0o777).toBe(0o644);
     expect(await fs.readFile(paths.globalConfigFile + BACKUP_SUFFIX, 'utf8')).toBe(before);
   });
 
@@ -119,7 +125,7 @@ describe('Switcher', () => {
     await switcher.switchTo(a!.id);
     expect((await readCredentials(paths))!.claudeAiOauth.accessToken).toBe('access-a');
     expect((await readOauthAccount(paths))!.emailAddress).toBe('a@example.com');
-    expect((await fs.stat(paths.credentialsFile)).mode & 0o777).toBe(0o600);
+    if (!isWindows) expect((await fs.stat(paths.credentialsFile)).mode & 0o777).toBe(0o600);
 
     await switcher.switchTo(b!.id);
     expect((await readCredentials(paths))!.claudeAiOauth.accessToken).toBe('access-b');
@@ -661,5 +667,235 @@ describe('view model do painel', () => {
     await fs.writeFile(paths.credentialsFile, JSON.stringify(creds('x', 'org-x')));
     const mm = buildViewModel(await switcher.state(), vault.list(), cache, true);
     expect(mm.banner).toEqual({ kind: 'mismatch', expected: 'A', tokenOwner: undefined });
+  });
+});
+
+describe('bloqueio e conta anterior', () => {
+  it('bloqueia tirando o login dos arquivos e desbloqueia trocando de volta', async () => {
+    const vault = new Vault(memorySecrets(), memoryState());
+    const switcher = new Switcher(paths, vault);
+    await login('a', 'org-a');
+    const a = await switcher.saveActive();
+
+    const locked = await switcher.lock();
+    expect(locked!.id).toBe(a!.id);
+    expect(await readCredentials(paths)).toBeUndefined();
+    expect(await readOauthAccount(paths)).toBeUndefined();
+    expect(await switcher.state()).toMatchObject({ kind: 'locked', meta: { id: a!.id } });
+
+    await switcher.switchTo(a!.id);
+    expect((await switcher.state()).kind).toBe('ok');
+    expect(vault.lockedId()).toBeUndefined();
+  });
+
+  it('sessão antiga renovando durante o bloqueio: guarda o token e mantém bloqueado', async () => {
+    const vault = new Vault(memorySecrets(), memoryState());
+    const switcher = new Switcher(paths, vault);
+    await login('a', 'org-a');
+    const a = await switcher.saveActive();
+    await switcher.lock();
+
+    const rotated = creds('a', 'org-a');
+    rotated.claudeAiOauth.refreshToken = 'refresh-a-rotated';
+    await fs.writeFile(paths.credentialsFile, JSON.stringify(rotated));
+
+    expect((await switcher.state()).kind).toBe('locked');
+    expect(await readCredentials(paths)).toBeUndefined();
+    expect((await vault.load(a!.id))!.credentials.claudeAiOauth.refreshToken).toBe('refresh-a-rotated');
+  });
+
+  it('tokens sem perfil (sem bloqueio) viram mismatch com o dono identificado', async () => {
+    const vault = new Vault(memorySecrets(), memoryState());
+    const switcher = new Switcher(paths, vault);
+    await login('a', 'org-a');
+    const a = await switcher.saveActive();
+    await patchOauthAccount(paths, undefined);
+    expect(await switcher.state()).toMatchObject({ kind: 'mismatch', tokenOwner: { id: a!.id } });
+  });
+
+  it('lembra a conta anterior para o atalho de alternar', async () => {
+    const vault = new Vault(memorySecrets(), memoryState());
+    const switcher = new Switcher(paths, vault);
+    await login('b', 'org-b');
+    const b = await switcher.saveActive();
+    await login('a', 'org-a');
+    const a = await switcher.saveActive();
+    await switcher.switchTo(b!.id);
+    expect(vault.previousId()).toBe(a!.id);
+    await switcher.switchTo(a!.id);
+    expect(vault.previousId()).toBe(b!.id);
+    await vault.remove(b!.id);
+    expect(vault.previousId()).toBeUndefined();
+  });
+});
+
+describe('alertas de limite', () => {
+  const now = 1_000_000;
+  const snap = (five: number, week: number, resetsAt = now + 3600_000) => ({
+    fetchedAt: now,
+    windows: { fiveHour: { utilization: five, resetsAt }, sevenDay: { utilization: week, resetsAt: now + 5 * 86400_000 } },
+  });
+
+  it('avisa cada limiar uma vez por janela, só o maior quando cruza vários', () => {
+    const sent = new Set<string>();
+    let r = thresholdAlerts('a', snap(50, 10), [80, 95], sent, now);
+    expect(r.alerts).toEqual([]);
+
+    r = thresholdAlerts('a', snap(97, 10), [80, 95], sent, now);
+    expect(r.alerts).toEqual([{ accountId: 'a', key: 'fiveHour', threshold: 95, pct: 97, resetsAt: now + 3600_000 }]);
+    r.seen.forEach((k) => sent.add(k));
+    expect(thresholdAlerts('a', snap(99, 10), [80, 95], sent, now).alerts).toEqual([]);
+
+    // Janela nova (outro resetsAt): pode avisar de novo.
+    expect(thresholdAlerts('a', snap(85, 10, now + 7200_000), [80, 95], sent, now).alerts[0].threshold).toBe(80);
+    expect(alertKey({ accountId: 'a', key: 'fiveHour', threshold: 80, resetsAt: 5 })).toBe('a|fiveHour|5|80');
+  });
+
+  it('lembrete de reset só quando a janela chegou perto do limite', () => {
+    expect(resetReminderAt(snap(85, 0), 80, now)).toBe(now + 3600_000);
+    expect(resetReminderAt(snap(40, 0), 80, now)).toBeUndefined();
+    expect(resetReminderAt(snap(85, 0, now - 1), 80, now)).toBeUndefined();
+  });
+
+  it('sugere só contas da mesma pessoa, com folga e login válido', async () => {
+    const vault = new Vault(memorySecrets(), memoryState());
+    const cache = new UsageCache(memoryState());
+    const mk = async (tag: string, owner?: string) => {
+      const m = await vault.save({ credentials: creds(tag, 'org-' + tag), oauthAccount: account(tag, 'org-' + tag) });
+      if (owner) await vault.updateMeta(m.id, { owner });
+      return vault.find(m.id)!;
+    };
+    const mine1 = await mk('m1', 'Gabriel');
+    const mine2 = await mk('m2', ' gabriel ');
+    const colleague = await mk('c1', 'Maria');
+    await cache.set(mine1.id, snap(96, 20));
+    await cache.set(mine2.id, snap(30, 40));
+    await cache.set(colleague.id, snap(0, 0));
+
+    expect(suggestAlternative(mine1, vault.list(), cache, { now })).toEqual({ account: mine2, pct: 40 });
+    await cache.set(mine2.id, snap(30, 75));
+    expect(suggestAlternative(mine1, vault.list(), cache, { now })).toBeUndefined();
+    await cache.set(mine1.id, snap(50, 20));
+    expect(suggestAlternative(mine1, vault.list(), cache, { now })).toBeUndefined();
+  });
+});
+
+describe('tempo de uso por conta', () => {
+  it('soma minutos por dia, guarda o pico e resume 7 dias', async () => {
+    const log = new ActivityLog(memoryState());
+    const day = (d: number) => new Date(2026, 8, d, 12).getTime();
+    await log.addMinutes('a', 30, day(20));
+    await log.addMinutes('a', 15, day(25));
+    await log.addMinutes('a', 5, day(25));
+    await log.recordPeak('a', 42.4, day(25));
+    await log.recordPeak('a', 10, day(25));
+
+    const sum = log.summary('a', day(25));
+    expect(sum.today).toBe(20);
+    expect(sum.total).toBe(50);
+    expect(sum.days).toHaveLength(7);
+    expect(sum.days[6]).toEqual({ day: dayKey(day(25)), minutes: 20, peak5h: 42 });
+    expect(sum.days[1]).toMatchObject({ day: dayKey(day(20)), minutes: 30 });
+    expect(log.summary('outra', day(25)).total).toBe(0);
+  });
+});
+
+describe('encerrar sessões', () => {
+  it('SIGTERM no Unix, taskkill no Windows, ignora quem já saiu', async () => {
+    const killed: number[] = [];
+    const n = await terminateClaudeProcesses(
+      [{ pid: 1, args: [] }, { pid: 2, args: [] }],
+      'linux',
+      undefined,
+      (pid) => {
+        if (pid === 2) throw new Error('ESRCH');
+        killed.push(pid);
+      },
+    );
+    expect(n).toBe(1);
+    expect(killed).toEqual([1]);
+    const calls: string[][] = [];
+    await terminateClaudeProcesses([{ pid: 9, args: [] }], 'win32', async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      return { code: 0, stdout: '', stderr: '' };
+    });
+    expect(calls).toEqual([['taskkill', '/PID', '9']]);
+  });
+});
+
+describe.skipIf(isWindows)('histórico privado', () => {
+  async function seed() {
+    await fs.mkdir(path.join(paths.configDir, 'projects', 'p1'), { recursive: true });
+    await fs.writeFile(path.join(paths.configDir, 'projects', 'p1', 's.jsonl'), 'conversa do A');
+    await fs.writeFile(path.join(paths.configDir, 'history.jsonl'), 'prompt do A\n');
+    await fs.writeFile(path.join(paths.configDir, 'settings.json'), '{}');
+  }
+  const read = (rel: string) => fs.readFile(path.join(paths.configDir, rel), 'utf8');
+
+  it('liga movendo os dados, separa por conta e desliga devolvendo tudo', async () => {
+    await seed();
+    const ph = new PrivateHistory(paths.configDir, 'linux');
+    expect(await ph.status()).toBe('off');
+
+    await ph.enable('A');
+    expect(await ph.status()).toBe('on');
+    expect(await read('projects/p1/s.jsonl')).toBe('conversa do A');
+    expect(await ph.currentSlotOwner(['B', 'A'])).toBe('A');
+    // O que não é pessoal não é tocado.
+    expect((await fs.lstat(path.join(paths.configDir, 'settings.json'))).isSymbolicLink()).toBe(false);
+
+    await ph.activate('B');
+    expect(await read('history.jsonl')).toBe('');
+    await expect(read('projects/p1/s.jsonl')).rejects.toThrow();
+    await fs.appendFile(path.join(paths.configDir, 'history.jsonl'), 'prompt do B\n');
+
+    await ph.activate('A');
+    expect(await read('history.jsonl')).toBe('prompt do A\n');
+
+    await ph.disable('A');
+    expect(await ph.status()).toBe('off');
+    expect((await fs.lstat(path.join(paths.configDir, 'projects'))).isDirectory()).toBe(true);
+    expect(await read('projects/p1/s.jsonl')).toBe('conversa do A');
+    // Os dados do B continuam guardados.
+    expect(await fs.readFile(path.join(ph.slot('B'), 'history.jsonl'), 'utf8')).toBe('prompt do B\n');
+  });
+
+  it('não sobrescreve pasta real nem mistura históricos', async () => {
+    await seed();
+    const ph = new PrivateHistory(paths.configDir, 'linux');
+    await expect(ph.activate('A')).rejects.toThrow(PrivateHistoryError);
+    await fs.mkdir(path.join(ph.slot('A'), 'projects'), { recursive: true });
+    await expect(ph.enable('A')).rejects.toThrow(PrivateHistoryError);
+    expect(await read('projects/p1/s.jsonl')).toBe('conversa do A');
+    expect(PRIVATE_ITEMS.map((i) => i.name)).toContain('history.jsonl');
+  });
+
+  it('Windows não é suportado', async () => {
+    await expect(new PrivateHistory(paths.configDir, 'win32').enable('A')).rejects.toThrow(PrivateHistoryError);
+  });
+});
+
+describe('diagnóstico', () => {
+  it('mascara emails', () => {
+    expect(redactEmail('gabriel@empresa.com')).toBe('g•••@empresa.com');
+    expect(redactEmail('sem-arroba')).toBe('•••');
+  });
+});
+
+describe('traduções', () => {
+  const load = (f: string) => JSON.parse(require('fs').readFileSync(path.join(__dirname, '..', f), 'utf8')) as Record<string, string>;
+  const placeholders = (s: string) => (s.match(/\{\d+\}/g) ?? []).sort().join();
+
+  it('todo texto do código tem tradução pt-BR com os mesmos {0}', () => {
+    const en = load('l10n/bundle.l10n.json');
+    const pt = load('l10n/bundle.l10n.pt-br.json');
+    const missing = Object.keys(en).filter((k) => !(k in pt));
+    expect(missing).toEqual([]);
+    const broken = Object.keys(en).filter((k) => placeholders(k) !== placeholders(pt[k]));
+    expect(broken).toEqual([]);
+  });
+
+  it('package.nls tem as mesmas chaves nos dois idiomas', () => {
+    expect(Object.keys(load('package.nls.pt-br.json')).sort()).toEqual(Object.keys(load('package.nls.json')).sort());
   });
 });

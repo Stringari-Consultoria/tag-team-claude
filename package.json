@@ -1,8 +1,8 @@
 {
   "name": "tag-team-claude",
   "displayName": "Tag Team — Account Switcher for Claude Code",
-  "description": "Share one machine, keep separate Claude Code logins: switch accounts in one click, see 5h/weekly usage limits and keep idle logins alive. Not affiliated with Anthropic.",
-  "version": "0.7.0",
+  "description": "%ext.description%",
+  "version": "0.8.0",
   "publisher": "StringariConsultoriaemTecnologia",
   "license": "MIT",
   "icon": "resources/icon.png",
@@ -35,91 +35,160 @@
     "commands": [
       {
         "command": "tagTeam.switch",
-        "title": "Trocar conta",
-        "category": "Tag Team",
+        "title": "%cmd.switch%",
+        "category": "%category%",
         "icon": "$(account)"
       },
       {
         "command": "tagTeam.switchTo",
-        "title": "Trocar para esta conta",
-        "category": "Tag Team",
+        "title": "%cmd.switchTo%",
+        "category": "%category%",
         "icon": "$(arrow-swap)"
       },
       {
+        "command": "tagTeam.toggleLast",
+        "title": "%cmd.toggleLast%",
+        "category": "%category%",
+        "icon": "$(history)"
+      },
+      {
         "command": "tagTeam.add",
-        "title": "Adicionar conta",
-        "category": "Tag Team",
+        "title": "%cmd.add%",
+        "category": "%category%",
         "icon": "$(add)"
       },
       {
         "command": "tagTeam.saveCurrent",
-        "title": "Salvar conta atual",
-        "category": "Tag Team",
+        "title": "%cmd.saveCurrent%",
+        "category": "%category%",
         "icon": "$(save)"
       },
       {
         "command": "tagTeam.repair",
-        "title": "Corrigir login",
-        "category": "Tag Team",
+        "title": "%cmd.repair%",
+        "category": "%category%",
         "icon": "$(warning)"
       },
       {
         "command": "tagTeam.rename",
-        "title": "Renomear conta",
-        "category": "Tag Team",
+        "title": "%cmd.rename%",
+        "category": "%category%",
         "icon": "$(edit)"
       },
       {
+        "command": "tagTeam.setOwner",
+        "title": "%cmd.setOwner%",
+        "category": "%category%",
+        "icon": "$(person)"
+      },
+      {
         "command": "tagTeam.remove",
-        "title": "Remover conta salva",
-        "category": "Tag Team",
+        "title": "%cmd.remove%",
+        "category": "%category%",
         "icon": "$(trash)"
       },
       {
         "command": "tagTeam.setPin",
-        "title": "Definir PIN",
-        "category": "Tag Team",
+        "title": "%cmd.setPin%",
+        "category": "%category%",
         "icon": "$(lock)"
       },
       {
         "command": "tagTeam.clearPin",
-        "title": "Remover PIN",
-        "category": "Tag Team",
+        "title": "%cmd.clearPin%",
+        "category": "%category%",
         "icon": "$(unlock)"
       },
       {
+        "command": "tagTeam.lock",
+        "title": "%cmd.lock%",
+        "category": "%category%",
+        "icon": "$(lock)"
+      },
+      {
+        "command": "tagTeam.unlock",
+        "title": "%cmd.unlock%",
+        "category": "%category%",
+        "icon": "$(unlock)"
+      },
+      {
+        "command": "tagTeam.terminateSessions",
+        "title": "%cmd.terminateSessions%",
+        "category": "%category%",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "tagTeam.setProjectAccount",
+        "title": "%cmd.setProjectAccount%",
+        "category": "%category%",
+        "icon": "$(folder)"
+      },
+      {
+        "command": "tagTeam.clearProjectAccount",
+        "title": "%cmd.clearProjectAccount%",
+        "category": "%category%"
+      },
+      {
+        "command": "tagTeam.enablePrivateHistory",
+        "title": "%cmd.enablePrivateHistory%",
+        "category": "%category%",
+        "icon": "$(shield)"
+      },
+      {
+        "command": "tagTeam.disablePrivateHistory",
+        "title": "%cmd.disablePrivateHistory%",
+        "category": "%category%"
+      },
+      {
+        "command": "tagTeam.diagnostics",
+        "title": "%cmd.diagnostics%",
+        "category": "%category%",
+        "icon": "$(pulse)"
+      },
+      {
         "command": "tagTeam.showActive",
-        "title": "Mostrar conta ativa",
-        "category": "Tag Team"
+        "title": "%cmd.showActive%",
+        "category": "%category%"
       },
       {
         "command": "tagTeam.refresh",
-        "title": "Atualizar",
-        "category": "Tag Team",
+        "title": "%cmd.refresh%",
+        "category": "%category%",
         "icon": "$(refresh)"
       },
       {
         "command": "tagTeam.renewNow",
-        "title": "Renovar login agora",
-        "category": "Tag Team",
+        "title": "%cmd.renewNow%",
+        "category": "%category%",
         "icon": "$(sync)"
       },
       {
         "command": "tagTeam.showLog",
-        "title": "Mostrar log",
-        "category": "Tag Team"
+        "title": "%cmd.showLog%",
+        "category": "%category%",
+        "icon": "$(output)"
       },
       {
         "command": "tagTeam.accountActions",
-        "title": "Ações da conta",
-        "category": "Tag Team"
+        "title": "%cmd.accountActions%",
+        "category": "%category%"
+      },
+      {
+        "command": "tagTeam.internal.lockActive",
+        "title": "%cmd.internal.lockActive%",
+        "category": "%category%"
+      },
+      {
+        "command": "tagTeam.internal.switchToAccount",
+        "title": "%cmd.internal.switchToAccount%",
+        "category": "%category%"
       }
     ],
     "viewsContainers": {
       "activitybar": [
         {
           "id": "tagTeam",
-          "title": "Tag Team",
+          "title": "%view.container%",
           "icon": "resources/accounts.svg"
         }
       ]
@@ -129,7 +198,7 @@
         {
           "type": "webview",
           "id": "tagTeam.list",
-          "name": "Contas",
+          "name": "%view.accounts%",
           "icon": "resources/accounts.svg"
         }
       ]
@@ -147,19 +216,54 @@
           "group": "navigation@2"
         },
         {
+          "command": "tagTeam.toggleLast",
+          "when": "view == tagTeam.list",
+          "group": "1_switch@1"
+        },
+        {
           "command": "tagTeam.saveCurrent",
           "when": "view == tagTeam.list",
-          "group": "1_manage"
+          "group": "1_switch@2"
+        },
+        {
+          "command": "tagTeam.lock",
+          "when": "view == tagTeam.list",
+          "group": "2_security@1"
+        },
+        {
+          "command": "tagTeam.terminateSessions",
+          "when": "view == tagTeam.list",
+          "group": "2_security@2"
+        },
+        {
+          "command": "tagTeam.enablePrivateHistory",
+          "when": "view == tagTeam.list && !config.tagTeam.privateHistory.enabled",
+          "group": "2_security@3"
+        },
+        {
+          "command": "tagTeam.disablePrivateHistory",
+          "when": "view == tagTeam.list && config.tagTeam.privateHistory.enabled",
+          "group": "2_security@3"
+        },
+        {
+          "command": "tagTeam.setProjectAccount",
+          "when": "view == tagTeam.list && workbenchState != empty",
+          "group": "3_project@1"
         },
         {
           "command": "tagTeam.repair",
           "when": "view == tagTeam.list",
-          "group": "1_manage"
+          "group": "4_help@1"
+        },
+        {
+          "command": "tagTeam.diagnostics",
+          "when": "view == tagTeam.list",
+          "group": "4_help@2"
         },
         {
           "command": "tagTeam.showLog",
           "when": "view == tagTeam.list",
-          "group": "1_manage"
+          "group": "4_help@3"
         }
       ],
       "commandPalette": [
@@ -168,75 +272,225 @@
           "when": "false"
         },
         {
+          "command": "tagTeam.accountActions",
+          "when": "false"
+        },
+        {
           "command": "tagTeam.refresh",
           "when": "false"
         },
         {
-          "command": "tagTeam.accountActions",
+          "command": "tagTeam.internal.lockActive",
+          "when": "false"
+        },
+        {
+          "command": "tagTeam.internal.switchToAccount",
           "when": "false"
         }
       ]
     },
     "configuration": {
-      "title": "Tag Team",
+      "title": "%category%",
       "properties": {
         "tagTeam.openSessionsOnSwitch": {
           "type": "string",
           "enum": [
             "switch",
             "ask",
+            "terminate",
             "reload"
           ],
           "default": "switch",
           "enumDescriptions": [
-            "Troca sem perguntar; avisa depois, com opção de recarregar a janela",
-            "Pergunta antes de trocar se houver sessões abertas",
-            "Troca e recarrega a janela para reiniciar as sessões dos painéis"
+            "%cfg.open.switch%",
+            "%cfg.open.ask%",
+            "%cfg.open.terminate%",
+            "%cfg.open.reload%"
           ],
-          "description": "O que fazer ao trocar de conta com sessões do Claude Code abertas."
+          "markdownDescription": "%cfg.open%"
+        },
+        "tagTeam.askOnStartup": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "%cfg.askStartup%"
+        },
+        "tagTeam.askOnReturnMinutes": {
+          "type": "number",
+          "default": 20,
+          "minimum": 0,
+          "markdownDescription": "%cfg.askReturn%"
+        },
+        "tagTeam.pin.autoLockMinutes": {
+          "type": "number",
+          "default": 30,
+          "minimum": 0,
+          "markdownDescription": "%cfg.autolock%"
+        },
+        "tagTeam.usage.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "%cfg.usage%"
+        },
+        "tagTeam.statusBar.showUsage": {
+          "type": "boolean",
+          "default": true,
+          "description": "%cfg.statusUsage%"
+        },
+        "tagTeam.alerts.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "%cfg.alerts%"
+        },
+        "tagTeam.alerts.thresholds": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "default": [
+            80,
+            95
+          ],
+          "description": "%cfg.thresholds%"
+        },
+        "tagTeam.alerts.notifyReset": {
+          "type": "boolean",
+          "default": true,
+          "description": "%cfg.notifyReset%"
+        },
+        "tagTeam.preferredAccount": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "%cfg.preferred%"
+        },
+        "tagTeam.privateHistory.enabled": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "%cfg.private%"
         },
         "tagTeam.keepAlive.enabled": {
           "type": "boolean",
           "default": false,
-          "markdownDescription": "**Experimental.** Renova automaticamente o login de contas paradas antes que expire, usando o mesmo endpoint OAuth e `client_id` do Claude Code. A conta ativa é sempre renovada pelo próprio Claude Code.\n\nIsso não é uma API oficial nem documentada, e a Anthropic pode considerar esse uso não autorizado. Ligue por sua conta e risco.",
           "tags": [
             "experimental"
-          ]
+          ],
+          "markdownDescription": "%cfg.keepalive%"
         },
         "tagTeam.keepAlive.renewDaysBefore": {
           "type": "number",
           "default": 7,
           "minimum": 1,
           "maximum": 25,
-          "description": "Quantos dias antes da expiração renovar uma conta parada."
-        },
-        "tagTeam.usage.enabled": {
-          "type": "boolean",
-          "default": true,
-          "description": "Mostra os limites de uso (5h e semanal) no painel e na barra de status."
-        },
-        "tagTeam.statusBar.showUsage": {
-          "type": "boolean",
-          "default": true,
-          "description": "Mostra o uso da janela de 5h e da semanal ao lado da conta na barra de status."
+          "description": "%cfg.renewDays%"
         }
       }
-    }
+    },
+    "keybindings": [
+      {
+        "command": "tagTeam.switch",
+        "key": "ctrl+alt+a",
+        "mac": "cmd+alt+a"
+      },
+      {
+        "command": "tagTeam.toggleLast",
+        "key": "ctrl+alt+shift+a",
+        "mac": "cmd+alt+shift+a"
+      }
+    ],
+    "walkthroughs": [
+      {
+        "id": "tagTeam.welcome",
+        "title": "%wt.title%",
+        "description": "%wt.desc%",
+        "steps": [
+          {
+            "id": "save",
+            "title": "%wt.save.t%",
+            "description": "%wt.save.d%",
+            "media": {
+              "image": "media/walkthrough/sidebar.png",
+              "altText": "%wt.img%"
+            },
+            "completionEvents": [
+              "onCommand:tagTeam.saveCurrent"
+            ]
+          },
+          {
+            "id": "add",
+            "title": "%wt.add.t%",
+            "description": "%wt.add.d%",
+            "media": {
+              "image": "media/walkthrough/sidebar.png",
+              "altText": "%wt.img%"
+            },
+            "completionEvents": [
+              "onCommand:tagTeam.add"
+            ]
+          },
+          {
+            "id": "switch",
+            "title": "%wt.switch.t%",
+            "description": "%wt.switch.d%",
+            "media": {
+              "image": "media/walkthrough/sidebar.png",
+              "altText": "%wt.img%"
+            },
+            "completionEvents": [
+              "onCommand:tagTeam.switch",
+              "onCommand:tagTeam.toggleLast"
+            ]
+          },
+          {
+            "id": "pin",
+            "title": "%wt.pin.t%",
+            "description": "%wt.pin.d%",
+            "media": {
+              "image": "media/walkthrough/sidebar.png",
+              "altText": "%wt.img%"
+            },
+            "completionEvents": [
+              "onCommand:tagTeam.setPin"
+            ]
+          },
+          {
+            "id": "private",
+            "title": "%wt.private.t%",
+            "description": "%wt.private.d%",
+            "media": {
+              "image": "media/walkthrough/sidebar.png",
+              "altText": "%wt.img%"
+            },
+            "completionEvents": [
+              "onCommand:tagTeam.enablePrivateHistory"
+            ]
+          }
+        ]
+      }
+    ]
   },
   "scripts": {
     "build": "node esbuild.mjs",
     "watch": "node esbuild.mjs --watch",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "package": "npm run typecheck && npm test && node esbuild.mjs --production && vsce package --no-dependencies --allow-missing-repository",
-    "vscode:prepublish": "node esbuild.mjs --production"
+    "package": "npm run l10n:export && npm run typecheck && npm test && node esbuild.mjs --production && vsce package --no-dependencies --allow-missing-repository",
+    "vscode:prepublish": "node esbuild.mjs --production",
+    "l10n:export": "vscode-l10n-dev export --outDir ./l10n ./src",
+    "test:e2e": "node esbuild.mjs && vscode-test"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/vscode": "~1.100.0",
+    "@vscode/l10n-dev": "^0.0.35",
+    "@vscode/test-cli": "^0.0.15",
+    "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^4.0.0",
     "esbuild": "^0.28.0",
+    "mocha": "^12.0.2",
     "typescript": "^5.9.0",
     "vitest": "^5.0.0"
-  }
+  },
+  "l10n": "./l10n"
 }

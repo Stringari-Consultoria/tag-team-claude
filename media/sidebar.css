@@ -349,3 +349,75 @@ svg { width: 16px; height: 16px; fill: currentColor; flex: none; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; animation: none !important; }
 }
+
+/* ---------- 0.8: dono, bloqueio, atividade, histórico privado ---------- */
+
+.owner {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.avatar .dot.warn { background: var(--warn); }
+.avatar .dot.lock { background: var(--muted); }
+
+.card.active.locked {
+  border-color: var(--border);
+  box-shadow: inset 3px 0 0 var(--muted);
+}
+
+.card.active.locked .avatar { filter: grayscale(0.7); opacity: 0.8; }
+
+.banner.info {
+  border-color: var(--border);
+  background: var(--track);
+}
+
+.banner.info svg { color: var(--muted); }
+.banner .btn + .btn { margin-left: 6px; }
+
+.activity {
+  margin-top: 12px;
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.activity .bars {
+  width: 94px;
+  height: 24px;
+  flex: none;
+  overflow: visible;
+}
+
+.activity rect { fill: color-mix(in srgb, var(--vscode-foreground) 28%, transparent); }
+.activity rect.today { fill: var(--vscode-button-background); }
+.activity rect.zero { fill: var(--track); }
+
+.activity-text {
+  display: flex;
+  flex-direction: column;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+
+.activity-text span:first-child { color: var(--vscode-foreground); }
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: none;
+  color: var(--ok);
+}
+
+.chip svg { width: 12px; height: 12px; }
+
+.hint { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 8px; }

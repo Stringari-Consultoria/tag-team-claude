@@ -19,6 +19,7 @@ const TOKEN_MARGIN_MS = 60 * 1000;
 export class UsageService {
   private readonly lastAttempt = new Map<string, number>();
   private readonly inflight = new Set<string>();
+  private readonly failures = new Map<string, number>();
   private readonly activeIntervalMs: number;
   private readonly inactiveIntervalMs: number;
   private readonly now: () => number;
@@ -55,9 +56,11 @@ export class UsageService {
           const tokenValid = oauth && (oauth.expiresAt === undefined || oauth.expiresAt > now + TOKEN_MARGIN_MS);
           const fetched = tokenValid ? await this.fetchUsage(oauth.accessToken) : undefined;
           if (fetched) {
+            this.failures.delete(meta.id);
             await this.cache.set(meta.id, fetched);
             return true;
           }
+          if (tokenValid) this.failures.set(meta.id, (this.failures.get(meta.id) ?? 0) + 1);
           return active ? this.fromClaudeCache(meta.id, state) : false;
         } finally {
           this.inflight.delete(meta.id);
@@ -65,6 +68,11 @@ export class UsageService {
       }),
     );
     return results.some(Boolean);
+  }
+
+  /** A API de uso falhou seguidas vezes e não há leitura guardada (formato mudou, sem rede...). */
+  unavailable(id: string): boolean {
+    return (this.failures.get(id) ?? 0) >= 2 && !this.cache.get(id);
   }
 
   private async fromClaudeCache(id: string, state: ActiveState): Promise<boolean> {

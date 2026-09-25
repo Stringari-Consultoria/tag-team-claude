@@ -1,3 +1,4 @@
+import type { ActivityLog, DayActivity } from '../core/activity';
 import type { ActiveState } from '../core/switcher';
 import { hasReset, USAGE_LABELS, type UsageCache, type UsageKey } from '../core/usage';
 import { accountId, defaultLabel, tokenHealth, type AccountMeta, type TokenHealth } from '../core/vault';
@@ -34,10 +35,16 @@ export interface AccountVM {
   usageStale: boolean;
   /** Conta logada agora que ainda não está salva no cofre. */
   unsaved?: boolean;
+  owner?: string;
+  /** A API de uso falhou seguidas vezes e não há leitura guardada. */
+  usageUnavailable: boolean;
+  /** Tempo de uso nesta máquina (minutos): hoje, 7 dias e por dia. */
+  activity?: { today: number; total: number; days: ({ day: string } & DayActivity)[] };
 }
 
 export type Banner =
   | { kind: 'mismatch'; expected?: string; tokenOwner?: string }
+  | { kind: 'locked'; label: string }
   | { kind: 'loggedOut' };
 
 export interface ViewModel {
@@ -45,7 +52,14 @@ export interface ViewModel {
   others: AccountVM[];
   banner?: Banner;
   usageEnabled: boolean;
+  privateHistory: boolean;
   now: number;
+}
+
+export interface ViewModelExtras {
+  activity?: ActivityLog;
+  usageUnavailable?: (id: string) => boolean;
+  privateHistory?: boolean;
 }
 
 const USAGE_ORDER: UsageKey[] = ['fiveHour', 'sevenDay', 'sevenDayOpus', 'sevenDaySonnet'];
@@ -86,8 +100,11 @@ function usageOf(id: string, cache: UsageCache, now: number): Pick<AccountVM, 'u
   return { usage, usageFetchedAt: snap.fetchedAt, usageStale: now - snap.fetchedAt > STALE_MS };
 }
 
-function accountVM(meta: AccountMeta, active: boolean, cache: UsageCache, now: number): AccountVM {
+function accountVM(meta: AccountMeta, active: boolean, cache: UsageCache, now: number, extras: ViewModelExtras): AccountVM {
   return {
+    owner: meta.owner,
+    usageUnavailable: extras.usageUnavailable?.(meta.id) ?? false,
+    activity: extras.activity?.summary(meta.id, now),
     id: meta.id,
     label: meta.label,
     email: meta.email,
@@ -112,6 +129,7 @@ export function buildViewModel(
   cache: UsageCache,
   usageEnabled: boolean,
   now = Date.now(),
+  extras: ViewModelExtras = {},
 ): ViewModel {
   let activeId: string | undefined;
   let active: AccountVM | undefined;
@@ -137,18 +155,23 @@ export function buildViewModel(
       needsLogin: false,
       usage: [],
       usageStale: false,
+      usageUnavailable: false,
       unsaved: true,
     };
   } else if (state?.kind === 'mismatch') {
     activeId = state.expected?.id;
     banner = { kind: 'mismatch', expected: state.expected?.label ?? state.profile?.emailAddress, tokenOwner: state.tokenOwner?.label };
+  } else if (state?.kind === 'locked') {
+    // Continua no topo, com o cadeado: é a conta "em uso" desta pessoa, só que bloqueada.
+    activeId = state.meta.id;
+    banner = { kind: 'locked', label: state.meta.label };
   } else if (state?.kind === 'loggedOut') {
     banner = { kind: 'loggedOut' };
   }
 
-  const vms = accounts.map((m) => accountVM(m, m.id === activeId, cache, now));
+  const vms = accounts.map((m) => accountVM(m, m.id === activeId, cache, now, extras));
   active ??= vms.find((a) => a.active);
   const others = vms.filter((a) => !a.active);
   if (!usageEnabled) for (const a of [active, ...others]) if (a) a.usage = [];
-  return { active, others, banner, usageEnabled, now };
+  return { active, others, banner, usageEnabled, privateHistory: !!extras.privateHistory, now };
 }

@@ -1,13 +1,16 @@
 import * as vscode from 'vscode';
 import type { ActiveState } from '../core/switcher';
-import { hasReset, type UsageSnapshot } from '../core/usage';
-import { formatReset } from './format';
+import { hasReset, type UsageSnapshot, type UsageWindow } from '../core/usage';
+import { formatCountdown, formatReset } from './format';
+
+/** A partir daqui a barra mostra quanto falta para a janela resetar. */
+const COUNTDOWN_PCT = 80;
 
 export class AccountStatusBar implements vscode.Disposable {
   private readonly item = vscode.window.createStatusBarItem('tagTeam.active', vscode.StatusBarAlignment.Right, 100);
 
   constructor() {
-    this.item.name = 'Claude: conta ativa';
+    this.item.name = vscode.l10n.t('Tag Team: active account');
     this.item.command = 'tagTeam.switch';
     this.item.show();
   }
@@ -19,17 +22,19 @@ export class AccountStatusBar implements vscode.Disposable {
 
     switch (state.kind) {
       case 'loggedOut':
-        this.item.text = '$(account) Claude: sem login';
-        this.item.tooltip = 'Nenhuma conta logada no Claude Code. Clique para trocar ou adicionar.';
+        this.item.text = `$(account) ${vscode.l10n.t('Claude: logged out')}`;
+        this.item.tooltip = vscode.l10n.t('No account logged in to Claude Code. Click to switch or add one.');
+        return;
+      case 'locked':
+        this.item.text = `$(lock) ${state.meta.label}`;
+        this.item.command = 'tagTeam.unlock';
+        this.item.tooltip = vscode.l10n.t('"{0}" is locked. Click to unlock with the PIN.', state.meta.label);
         return;
       case 'mismatch':
-        this.item.text = '$(warning) Claude: login trocado';
+        this.item.text = `$(warning) ${vscode.l10n.t('Claude: login swapped')}`;
         this.item.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
         this.item.command = 'tagTeam.repair';
-        this.item.tooltip =
-          `Os tokens em disco não são da conta ${state.expected?.label ?? state.profile?.emailAddress ?? 'do perfil'}` +
-          (state.tokenOwner ? ` (são de "${state.tokenOwner.label}", já guardados no switcher)` : '') +
-          '. Provavelmente uma sessão antiga renovou o token. Clique para corrigir.';
+        this.item.tooltip = vscode.l10n.t('The tokens on disk do not belong to the active account (probably an open session refreshed its token). Click to fix.');
         return;
     }
 
@@ -37,21 +42,24 @@ export class AccountStatusBar implements vscode.Disposable {
     const meta = state.kind === 'ok' ? state.meta : undefined;
     const five = usage?.windows.fiveHour;
     const week = usage?.windows.sevenDay;
-    const pct = (w: typeof five) => (w && !hasReset(w) ? `${Math.round(w.utilization)}%` : w ? '0%' : undefined);
-    const usageText = [five && `5h ${pct(five)}`, week && `7d ${pct(week)}`].filter(Boolean).join(' · ');
+    const live = (w: UsageWindow | undefined) => (w && !hasReset(w) ? w.utilization : w ? 0 : undefined);
+    const pct = (w: UsageWindow | undefined) => (live(w) === undefined ? undefined : `${Math.round(live(w)!)}%`);
+    const countdown = (w: UsageWindow | undefined) =>
+      w?.resetsAt && (live(w) ?? 0) >= COUNTDOWN_PCT && !hasReset(w) ? ` (${formatCountdown(w.resetsAt)})` : '';
+    const usageText = [five && `5h ${pct(five)}${countdown(five)}`, week && `7d ${pct(week)}${countdown(week)}`].filter(Boolean).join(' · ');
     this.item.text = `$(account) ${meta?.label ?? oauthAccount.displayName ?? oauthAccount.emailAddress}${usageText ? `  $(pulse) ${usageText}` : ''}`;
-    const maxPct = Math.max(five && !hasReset(five) ? five.utilization : 0, week && !hasReset(week) ? week.utilization : 0);
+    const maxPct = Math.max(live(five) ?? 0, live(week) ?? 0);
     if (maxPct >= 90) this.item.backgroundColor = new vscode.ThemeColor('statusBarItem.errorBackground');
     else if (maxPct >= 75) this.item.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
     this.item.tooltip = new vscode.MarkdownString(
       [
         `**Claude Code**: ${oauthAccount.emailAddress}`,
-        oauthAccount.organizationName && `Organização: ${oauthAccount.organizationName}`,
-        credentials.claudeAiOauth.subscriptionType && `Plano: ${credentials.claudeAiOauth.subscriptionType}`,
-        five && `Sessão (5h): ${pct(five)}${five.resetsAt ? `, reseta ${formatReset(five.resetsAt)}` : ''}`,
-        week && `Semanal: ${pct(week)}${week.resetsAt ? `, reseta ${formatReset(week.resetsAt)}` : ''}`,
-        !meta && '_Conta não salva no switcher_',
-        'Clique para trocar de conta',
+        oauthAccount.organizationName && vscode.l10n.t('Organization: {0}', oauthAccount.organizationName),
+        credentials.claudeAiOauth.subscriptionType && vscode.l10n.t('Plan: {0}', credentials.claudeAiOauth.subscriptionType),
+        five && vscode.l10n.t('Session (5h): {0}{1}', pct(five) ?? '', five.resetsAt ? `, ${vscode.l10n.t('resets {0}', formatReset(five.resetsAt))}` : ''),
+        week && vscode.l10n.t('Weekly: {0}{1}', pct(week) ?? '', week.resetsAt ? `, ${vscode.l10n.t('resets {0}', formatReset(week.resetsAt))}` : ''),
+        !meta && `_${vscode.l10n.t('Account not saved in Tag Team')}_`,
+        vscode.l10n.t('Click to switch account · Ctrl+Alt+Shift+A switches back'),
       ]
         .filter(Boolean)
         .join('\n\n'),
@@ -59,9 +67,10 @@ export class AccountStatusBar implements vscode.Disposable {
   }
 
   renderError(err: unknown): void {
-    this.item.text = '$(warning) Claude';
-    this.item.backgroundColor = undefined;
-    this.item.tooltip = `Erro lendo o login do Claude Code: ${(err as Error).message}`;
+    this.item.text = '$(warning) Tag Team';
+    this.item.backgroundColor = new vscode.ThemeColor('statusBarItem.warningBackground');
+    this.item.command = 'tagTeam.diagnostics';
+    this.item.tooltip = vscode.l10n.t('Error reading the Claude Code login: {0}. Click for diagnostics.', (err as Error).message);
   }
 
   dispose(): void {

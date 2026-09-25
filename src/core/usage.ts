@@ -14,11 +14,12 @@ export interface UsageSnapshot {
   windows: Partial<Record<UsageKey, UsageWindow>>;
 }
 
+/** Nomes em inglês; a UI traduz (usageLabel em src/ui/format.ts e strings do webview). */
 export const USAGE_LABELS: Record<UsageKey, string> = {
-  fiveHour: 'Sessão (5h)',
-  sevenDay: 'Semanal',
-  sevenDayOpus: 'Semanal Opus',
-  sevenDaySonnet: 'Semanal Sonnet',
+  fiveHour: 'Session (5h)',
+  sevenDay: 'Weekly',
+  sevenDayOpus: 'Weekly Opus',
+  sevenDaySonnet: 'Weekly Sonnet',
 };
 
 const API_FIELDS: Record<UsageKey, string> = {

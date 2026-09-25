@@ -79,3 +79,30 @@ export function parseTasklist(output: string, selfPid: number): ClaudeProcess[] 
   }
   return found;
 }
+
+/**
+ * Encerra sessões do Claude Code (SIGTERM; `taskkill` no Windows). As conversas ficam salvas
+ * e podem ser retomadas. Retorna quantas foram encerradas.
+ */
+export async function terminateClaudeProcesses(
+  processes: ClaudeProcess[],
+  platform: NodeJS.Platform = process.platform,
+  run: CommandRunner = runCommand,
+  kill: (pid: number) => void = (pid) => process.kill(pid, 'SIGTERM'),
+): Promise<number> {
+  let count = 0;
+  for (const p of processes) {
+    try {
+      if (platform === 'win32') {
+        const res = await run('taskkill', ['/PID', String(p.pid)]);
+        if (res.code === 0) count++;
+      } else {
+        kill(p.pid);
+        count++;
+      }
+    } catch {
+      // Já terminou ou é de outro usuário.
+    }
+  }
+  return count;
+}

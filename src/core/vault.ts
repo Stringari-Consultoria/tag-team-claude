@@ -35,6 +35,8 @@ export interface AccountMeta {
   renewedAt?: number;
   /** O servidor recusou o refresh token: só um login novo resolve. */
   needsLogin?: boolean;
+  /** Pessoa dona da conta. Sugestões de troca por limite só consideram contas da mesma pessoa. */
+  owner?: string;
 }
 
 export type TokenHealth = 'ok' | 'expiring' | 'expired' | 'unknown';
@@ -49,6 +51,8 @@ export function tokenHealth(meta: AccountMeta, now = Date.now()): TokenHealth {
 }
 
 const INDEX_KEY = 'tagTeam.index';
+const LOCKED_KEY = 'tagTeam.lockedAccount';
+const PREVIOUS_KEY = 'tagTeam.previousAccount';
 const SECRET_PREFIX = 'tagTeam.account:';
 const PIN_PREFIX = 'tagTeam.pin:';
 
@@ -90,6 +94,7 @@ export class Vault {
       refreshTokenExpiresAt: snapshot.credentials.claudeAiOauth.refreshTokenExpiresAt,
       locked: existing?.locked,
       renewedAt: existing?.renewedAt,
+      owner: existing?.owner,
     };
     // Segredo primeiro: se falhar, o índice não aponta para uma conta sem token.
     await this.secrets.store(SECRET_PREFIX + id, JSON.stringify(snapshot));
@@ -101,7 +106,26 @@ export class Vault {
     await this.updateMeta(id, { label });
   }
 
-  async updateMeta(id: string, patch: Partial<Pick<AccountMeta, 'label' | 'renewedAt' | 'needsLogin'>>): Promise<void> {
+  /** Conta bloqueada por inatividade: o login saiu dos arquivos do Claude Code, os tokens ficaram só aqui. */
+  lockedId(): string | undefined {
+    return this.state.get<string>(LOCKED_KEY);
+  }
+
+  async setLockedId(id: string | undefined): Promise<void> {
+    await this.state.update(LOCKED_KEY, id);
+  }
+
+  /** Conta usada antes da atual, para o atalho de alternar. */
+  previousId(): string | undefined {
+    const id = this.state.get<string>(PREVIOUS_KEY);
+    return id && this.find(id) ? id : undefined;
+  }
+
+  async setPreviousId(id: string | undefined): Promise<void> {
+    await this.state.update(PREVIOUS_KEY, id);
+  }
+
+  async updateMeta(id: string, patch: Partial<Pick<AccountMeta, 'label' | 'renewedAt' | 'needsLogin' | 'owner'>>): Promise<void> {
     await this.writeIndex(this.list().map((a) => (a.id === id ? { ...a, ...patch } : a)));
   }
 

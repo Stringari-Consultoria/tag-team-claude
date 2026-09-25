@@ -1,22 +1,27 @@
 import * as vscode from 'vscode';
 import type { KeepAlive } from '../core/keepAlive';
-import { findClaudeProcesses } from '../core/processGuard';
-import type { ActiveState, Switcher } from '../core/switcher';
 import { MIN_PIN_LENGTH } from '../core/pin';
+import type { PrivateHistory } from '../core/privateHistory';
+import { findClaudeProcesses, terminateClaudeProcesses } from '../core/processGuard';
+import type { ActiveState, Switcher } from '../core/switcher';
 import { accountId, defaultLabel, tokenHealth, type AccountMeta, type Vault } from '../core/vault';
 import { accountLabel, describeAccount, formatDate } from './format';
 import { openLoginTerminal } from './loginTerminal';
+
 
 export interface CommandContext {
   switcher: Switcher;
   vault: Vault;
   keepAlive: KeepAlive;
+  privateHistory: PrivateHistory;
   log(message: string): void;
   showLog(): void;
   /** Relê o estado e atualiza barra de status e painel; `force` busca o uso na hora. */
   refresh(force?: boolean): Promise<ActiveState | undefined>;
   /** Enquanto true, o controller não avisa sobre login inconsistente (é transitório durante um login). */
   loginInProgress: boolean;
+  /** Gera o relatório de diagnóstico. */
+  diagnostics(): Promise<string>;
 }
 
 interface AccountPick extends vscode.QuickPickItem {
@@ -29,9 +34,14 @@ const LOGIN_POLL_MS = 1500;
 const PIN_ATTEMPTS = 3;
 const WRONG_PIN_DELAY_MS = 1000;
 
-function activeIdOf(state: ActiveState): string | undefined {
+export function activeIdOf(state: ActiveState): string | undefined {
   if (state.kind === 'ok' || state.kind === 'unsaved') return accountId(state.snapshot.oauthAccount);
+  if (state.kind === 'locked') return state.meta.id;
   return state.kind === 'mismatch' ? state.expected?.id : undefined;
+}
+
+function config() {
+  return vscode.workspace.getConfiguration('tagTeam');
 }
 
 function accountItems(vault: Vault, activeId: string | undefined): AccountPick[] {
@@ -44,10 +54,10 @@ function accountItems(vault: Vault, activeId: string | undefined): AccountPick[]
 
 function askLabel(email: string, value: string): Thenable<string | undefined> {
   return vscode.window.showInputBox({
-    title: 'Salvar conta do Claude Code',
-    prompt: `Apelido para ${email}`,
+    title: vscode.l10n.t('Save Claude Code account'),
+    prompt: vscode.l10n.t('Nickname for {0}', email),
     value,
-    validateInput: (v) => (v.trim() ? undefined : 'Informe um apelido'),
+    validateInput: (v) => (v.trim() ? undefined : vscode.l10n.t('Enter a nickname')),
   });
 }
 
@@ -58,7 +68,7 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   async function pickAccount(placeHolder: string, arg?: AccountMeta): Promise<AccountMeta | undefined> {
     if (arg?.id) return vault.find(arg.id);
     if (vault.list().length === 0) {
-      vscode.window.showInformationMessage('Nenhuma conta salva ainda.');
+      vscode.window.showInformationMessage(vscode.l10n.t('No saved accounts yet.'));
       return undefined;
     }
     const pick = await vscode.window.showQuickPick(accountItems(vault, await switcher.activeId()), { placeHolder });
@@ -73,8 +83,8 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     if (!vault.find(meta.id)?.locked) return true;
     for (let attempt = 1; attempt <= PIN_ATTEMPTS; attempt++) {
       const pin = await vscode.window.showInputBox({
-        title: `PIN de "${meta.label}"`,
-        prompt: attempt === 1 ? `Digite o PIN para ${action}` : `PIN incorreto. Tentativa ${attempt} de ${PIN_ATTEMPTS}`,
+        title: vscode.l10n.t('PIN for "{0}"', meta.label),
+        prompt: attempt === 1 ? vscode.l10n.t('Enter the PIN to {0}', action) : vscode.l10n.t('Wrong PIN. Attempt {0} of {1}', attempt, PIN_ATTEMPTS),
         password: true,
         ignoreFocusOut: true,
       });
@@ -82,32 +92,32 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
       if (await vault.checkPin(meta.id, pin)) return true;
       await new Promise((r) => setTimeout(r, WRONG_PIN_DELAY_MS));
     }
-    vscode.window.showErrorMessage(`PIN incorreto para "${meta.label}".`);
+    vscode.window.showErrorMessage(vscode.l10n.t('Wrong PIN for "{0}".', meta.label));
     return false;
   }
 
   async function askNewPin(meta: AccountMeta): Promise<string | undefined> {
     const pin = await vscode.window.showInputBox({
-      title: `Novo PIN para "${meta.label}"`,
-      prompt: `Pelo menos ${MIN_PIN_LENGTH} caracteres. Será pedido ao trocar para esta conta, renomear ou remover.`,
+      title: vscode.l10n.t('New PIN for "{0}"', meta.label),
+      prompt: vscode.l10n.t('At least {0} characters. Asked when switching to this account, renaming or removing it, and to unlock it.', MIN_PIN_LENGTH),
       password: true,
       ignoreFocusOut: true,
-      validateInput: (v) => (v.length >= MIN_PIN_LENGTH ? undefined : `Use pelo menos ${MIN_PIN_LENGTH} caracteres`),
+      validateInput: (v) => (v.length >= MIN_PIN_LENGTH ? undefined : vscode.l10n.t('Use at least {0} characters', MIN_PIN_LENGTH)),
     });
     if (pin === undefined) return undefined;
     const again = await vscode.window.showInputBox({
-      title: `Confirme o PIN de "${meta.label}"`,
+      title: vscode.l10n.t('Confirm the PIN for "{0}"', meta.label),
       password: true,
       ignoreFocusOut: true,
-      validateInput: (v) => (v === pin ? undefined : 'Os PINs não conferem'),
+      validateInput: (v) => (v === pin ? undefined : vscode.l10n.t("PINs don't match")),
     });
     return again === pin ? pin : undefined;
   }
 
   async function saveCurrent(): Promise<void> {
     const state = await switcher.state();
-    if (state.kind === 'loggedOut') {
-      vscode.window.showWarningMessage('Nenhum login do Claude Code encontrado. Use "Tag Team: Adicionar conta".');
+    if (state.kind === 'loggedOut' || state.kind === 'locked') {
+      vscode.window.showWarningMessage(vscode.l10n.t('No Claude Code login found. Use "Tag Team: Add Account".'));
       return;
     }
     if (state.kind === 'mismatch') return repair();
@@ -116,58 +126,87 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     const label = await askLabel(oauthAccount.emailAddress, current);
     if (label === undefined) return;
     const meta = await switcher.saveActive(label.trim());
+    await syncPrivateHistory(meta?.id);
     await ctx.refresh();
-    if (meta) vscode.window.showInformationMessage(`Conta "${meta.label}" salva.`);
+    if (meta) vscode.window.showInformationMessage(vscode.l10n.t('Account "{0}" saved.', meta.label));
   }
+
+  /** Com o histórico privado ligado, aponta o histórico para a conta ativa. */
+  async function syncPrivateHistory(id: string | undefined): Promise<void> {
+    if (!id || (await ctx.privateHistory.status()) !== 'on') return;
+    try {
+      await ctx.privateHistory.activate(id);
+    } catch (err) {
+      vscode.window.showErrorMessage(vscode.l10n.t('Private history: {0}', (err as Error).message));
+    }
+  }
+
+  type AfterSwitch = 'keep' | 'reload' | 'terminate';
 
   /**
    * Decide o que fazer com sessões abertas conforme `tagTeam.openSessionsOnSwitch`.
-   * Retorna 'reload' se a janela deve ser recarregada depois, 'keep' para seguir sem recarregar,
-   * ou undefined se o usuário cancelou.
+   * Com histórico privado ligado, sessões abertas gravariam no histórico da próxima conta: sempre pergunta.
    */
-  async function confirmOpenSessions(sessions: number): Promise<'reload' | 'keep' | undefined> {
-    const mode = vscode.workspace.getConfiguration('tagTeam').get<string>('openSessionsOnSwitch', 'switch');
-    if (sessions === 0 || mode === 'switch') return 'keep';
-    if (mode === 'reload') return 'reload';
+  async function confirmOpenSessions(sessions: number, privateOn: boolean): Promise<AfterSwitch | undefined> {
+    const mode = config().get<string>('openSessionsOnSwitch', 'switch');
+    if (sessions === 0) return 'keep';
+    if (!privateOn) {
+      if (mode === 'switch') return 'keep';
+      if (mode === 'reload') return 'reload';
+      if (mode === 'terminate') return 'terminate';
+    }
+    const terminate = vscode.l10n.t('Close sessions and switch');
+    const reload = vscode.l10n.t('Switch and reload window');
+    const keep = vscode.l10n.t('Switch without closing');
     const choice = await vscode.window.showWarningMessage(
-      `${sessions} sessão(ões) do Claude Code abertas.`,
+      vscode.l10n.t('{0} Claude Code session(s) open.', sessions),
       {
         modal: true,
-        detail:
-          'Uma sessão aberta continua com a conta anterior e, ao renovar o token, pode gravá-la de volta. ' +
-          'Recarregar a janela reinicia as sessões dos painéis do Claude (as conversas podem ser retomadas). ' +
-          'Feche também sessões do `claude` em terminais e em outras janelas.',
+        detail: privateOn
+          ? vscode.l10n.t('Private history is on: open sessions would keep writing their conversation into the next account\'s history. Close them before switching.')
+          : vscode.l10n.t('An open session keeps using the previous account and may write it back when it refreshes its token. Closed conversations can be resumed later.'),
       },
-      'Trocar e recarregar janela',
-      'Trocar sem recarregar',
+      terminate,
+      reload,
+      keep,
     );
     if (!choice) return undefined;
-    return choice === 'Trocar e recarregar janela' ? 'reload' : 'keep';
+    return choice === terminate ? 'terminate' : choice === reload ? 'reload' : 'keep';
   }
 
   async function doSwitch(target: AccountMeta): Promise<void> {
-    const sessions = (await findClaudeProcesses()).length;
-    const after = await confirmOpenSessions(sessions);
+    const processes = await findClaudeProcesses();
+    const privateOn = (await ctx.privateHistory.status()) === 'on';
+    const after = await confirmOpenSessions(processes.length, privateOn);
     if (!after) return;
+    if (after === 'terminate') {
+      const closed = await terminateClaudeProcesses(processes);
+      ctx.log(`Closed ${closed} Claude Code session(s) before switching`);
+    }
     const meta = await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: `Trocando para "${target.label}"…` },
+      { location: vscode.ProgressLocation.Notification, title: vscode.l10n.t('Switching to "{0}"…', target.label) },
       () => switcher.switchTo(target.id),
     );
+    await syncPrivateHistory(meta.id);
     await ctx.refresh();
+    ctx.log(`Switched to "${meta.label}" (${processes.length} open session(s), ${after})`);
     if (after === 'reload') {
       await vscode.commands.executeCommand('workbench.action.reloadWindow');
       return;
     }
-    ctx.log(`Troca para "${meta.label}" (${sessions} sessão(ões) aberta(s))`);
-    if (sessions === 0) {
-      vscode.window.setStatusBarMessage(`$(check) Claude Code agora usa "${meta.label}"`, 5000);
+    if (processes.length === 0 || after === 'terminate') {
+      vscode.window.setStatusBarMessage(`$(check) ${vscode.l10n.t('Claude Code now uses "{0}"', meta.label)}`, 5000);
       return;
     }
-    const reload = await vscode.window.showInformationMessage(
-      `Claude Code agora usa "${meta.label}". ${sessions} sessão(ões) aberta(s) continuam com a conta anterior até serem reiniciadas.`,
-      'Recarregar janela',
+    const reloadNow = vscode.l10n.t('Reload window');
+    const closeNow = vscode.l10n.t('Close sessions');
+    const choice = await vscode.window.showInformationMessage(
+      vscode.l10n.t('Claude Code now uses "{0}". {1} open session(s) keep the previous account until restarted.', meta.label, processes.length),
+      closeNow,
+      reloadNow,
     );
-    if (reload) await vscode.commands.executeCommand('workbench.action.reloadWindow');
+    if (choice === reloadNow) await vscode.commands.executeCommand('workbench.action.reloadWindow');
+    if (choice === closeNow) await terminateClaudeProcesses(processes);
   }
 
   async function switchAccount(): Promise<void> {
@@ -175,10 +214,10 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     const activeId = activeIdOf(state);
     const items = accountItems(vault, activeId);
     items.push({ label: '', kind: vscode.QuickPickItemKind.Separator });
-    if (state.kind === 'unsaved') items.push({ label: '$(save) Salvar conta atual…', action: 'saveCurrent' });
-    items.push({ label: '$(add) Adicionar conta…', action: 'add' });
+    if (state.kind === 'unsaved') items.push({ label: `$(save) ${vscode.l10n.t('Save current account…')}`, action: 'saveCurrent' });
+    items.push({ label: `$(add) ${vscode.l10n.t('Add account…')}`, action: 'add' });
 
-    const pick = await vscode.window.showQuickPick(items, { placeHolder: 'Trocar conta do Claude Code' });
+    const pick = await vscode.window.showQuickPick(items, { placeHolder: vscode.l10n.t('Switch Claude Code account') });
     if (!pick) return;
     if (pick.action === 'saveCurrent') return saveCurrent();
     if (pick.action === 'add') return addAccount();
@@ -187,56 +226,75 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
 
   async function switchToAccount(target: AccountMeta, state?: ActiveState): Promise<void> {
     state ??= await switcher.state();
-    if (target.id === activeIdOf(state) && state.kind !== 'mismatch') {
-      vscode.window.showInformationMessage(`"${target.label}" já é a conta ativa.`);
+    if (target.id === activeIdOf(state) && state.kind !== 'mismatch' && state.kind !== 'locked') {
+      vscode.window.showInformationMessage(vscode.l10n.t('"{0}" is already the active account.', target.label));
       return;
     }
     if (tokenHealth(target) === 'expired') {
+      const relogin = vscode.l10n.t('Log in again');
+      const anyway = vscode.l10n.t('Switch anyway');
       const choice = await vscode.window.showWarningMessage(
-        `O login de "${target.label}" expirou em ${formatDate(target.refreshTokenExpiresAt!)}.`,
-        { modal: true, detail: 'Trocar para ela deixaria o Claude Code deslogado. Faça login de novo com essa conta.' },
-        'Fazer login de novo',
-        'Trocar mesmo assim',
+        target.refreshTokenExpiresAt && !target.needsLogin
+          ? vscode.l10n.t('The login for "{0}" expired on {1}.', target.label, formatDate(target.refreshTokenExpiresAt))
+          : vscode.l10n.t('The saved login for "{0}" was rejected by the server.', target.label),
+        { modal: true, detail: vscode.l10n.t('Switching to it would leave Claude Code logged out. Log in again with that account.') },
+        relogin,
+        anyway,
       );
       if (!choice) return;
-      if (choice === 'Fazer login de novo') {
-        if (await unlock(target, 'fazer login de novo')) await addAccount(target.email);
+      if (choice === relogin) {
+        if (await unlock(target, vscode.l10n.t('log in again'))) await addAccount(target.email);
         return;
       }
     }
-    if (!(await unlock(target, 'trocar para esta conta'))) return;
+    if (!(await unlock(target, vscode.l10n.t('switch to this account')))) return;
 
     if (state.kind === 'unsaved') {
+      const saveAndSwitch = vscode.l10n.t('Save and switch');
       const choice = await vscode.window.showWarningMessage(
-        'A conta logada agora não está salva. Se trocar, vai precisar fazer login de novo para voltar a ela.',
+        vscode.l10n.t('The account logged in now is not saved. If you switch, you will need to log in again to come back to it.'),
         { modal: true },
-        'Salvar e trocar',
-        'Trocar sem salvar',
+        saveAndSwitch,
+        vscode.l10n.t('Switch without saving'),
       );
       if (!choice) return;
-      if (choice === 'Salvar e trocar') await switcher.saveActive();
+      if (choice === saveAndSwitch) await switcher.saveActive();
     }
     await doSwitch(target);
+  }
+
+  async function toggleLast(): Promise<void> {
+    const previous = vault.previousId();
+    const target = previous && vault.find(previous);
+    if (!target) {
+      // Sem histórico ainda: com duas contas, alterna para a outra; senão abre a lista.
+      const activeId = await switcher.activeId();
+      const others = vault.list().filter((a) => a.id !== activeId);
+      if (others.length === 1) return switchToAccount(others[0]);
+      return switchAccount();
+    }
+    await switchToAccount(target);
   }
 
   async function addAccount(prefillEmail?: string): Promise<void> {
     const state = await switcher.state();
     if (state.kind === 'mismatch') return repair();
     if (state.kind === 'unsaved') {
+      const saveAndContinue = vscode.l10n.t('Save and continue');
       const choice = await vscode.window.showWarningMessage(
-        `A conta logada agora (${state.snapshot.oauthAccount.emailAddress}) não está salva e será substituída pelo novo login.`,
+        vscode.l10n.t('The account logged in now ({0}) is not saved and will be replaced by the new login.', state.snapshot.oauthAccount.emailAddress),
         { modal: true },
-        'Salvar e continuar',
-        'Continuar sem salvar',
+        saveAndContinue,
+        vscode.l10n.t('Continue without saving'),
       );
       if (!choice) return;
-      if (choice === 'Salvar e continuar') await switcher.saveActive();
+      if (choice === saveAndContinue) await switcher.saveActive();
     }
 
     const email = await vscode.window.showInputBox({
-      title: 'Adicionar conta do Claude Code',
-      prompt: 'Email da conta (opcional, só preenche a página de login). Enter para continuar.',
-      placeHolder: 'colega@empresa.com',
+      title: vscode.l10n.t('Add Claude Code account'),
+      prompt: vscode.l10n.t('Account email (optional, only pre-fills the login page). Press Enter to continue.'),
+      placeHolder: vscode.l10n.t('teammate@company.com'),
       value: prefillEmail,
     });
     if (email === undefined) return;
@@ -246,24 +304,26 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     let terminal: vscode.Terminal | undefined;
     try {
       terminal = openLoginTerminal(email.trim() || undefined);
-      vscode.window.showInformationMessage('Conclua o login no navegador. A conta será salva assim que o login terminar.');
+      vscode.window.showInformationMessage(vscode.l10n.t('Finish logging in in the browser. The account is saved as soon as the login completes.'));
       const result = await waitForLogin(terminal, previousId);
       if (!result) {
-        vscode.window.showWarningMessage('Login não concluído.');
+        vscode.window.showWarningMessage(vscode.l10n.t('Login not completed.'));
         return;
       }
       if (accountId(result.snapshot.oauthAccount) === previousId) {
-        vscode.window.showInformationMessage(`Nenhuma conta nova detectada; continua ativa ${result.snapshot.oauthAccount.emailAddress}.`);
+        vscode.window.showInformationMessage(vscode.l10n.t('No new account detected; {0} is still active.', result.snapshot.oauthAccount.emailAddress));
         return;
       }
       if (result.kind === 'ok') {
-        vscode.window.showInformationMessage(`Conta "${result.meta.label}" já estava salva; tokens atualizados.`);
+        await syncPrivateHistory(result.meta.id);
+        vscode.window.showInformationMessage(vscode.l10n.t('Account "{0}" was already saved; tokens updated.', result.meta.label));
         return;
       }
       const { oauthAccount } = result.snapshot;
       const label = await askLabel(oauthAccount.emailAddress, defaultLabel(oauthAccount));
       const meta = await switcher.saveActive(label?.trim() || undefined);
-      if (meta) vscode.window.showInformationMessage(`Conta "${meta.label}" adicionada e ativa.`);
+      await syncPrivateHistory(meta?.id);
+      if (meta) vscode.window.showInformationMessage(vscode.l10n.t('Account "{0}" added and active.', meta.label));
     } finally {
       ctx.loginInProgress = false;
       terminal?.dispose();
@@ -293,8 +353,8 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
       };
       const timer = setInterval(check, LOGIN_POLL_MS);
       const timeout = setTimeout(() => finish(undefined), LOGIN_TIMEOUT_MS);
-      const closeSub = vscode.window.onDidCloseTerminal((t) => {
-        if (t !== terminal) return;
+      const closeSub = vscode.window.onDidCloseTerminal((term) => {
+        if (term !== terminal) return;
         closed = true;
         void check();
       });
@@ -305,57 +365,74 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     const state = await switcher.state();
     await ctx.refresh();
     if (state.kind !== 'mismatch') {
-      vscode.window.showInformationMessage('O login do Claude Code está consistente.');
+      vscode.window.showInformationMessage(vscode.l10n.t('The Claude Code login is consistent.'));
       return;
     }
     const options: { title: string; target?: AccountMeta; reload?: boolean }[] = [];
     if (state.expected) {
-      options.push({ title: `Restaurar "${state.expected.label}" e recarregar janela`, target: state.expected, reload: true });
-      options.push({ title: `Só restaurar "${state.expected.label}"`, target: state.expected });
+      options.push({ title: vscode.l10n.t('Restore "{0}" and reload window', state.expected.label), target: state.expected, reload: true });
+      options.push({ title: vscode.l10n.t('Only restore "{0}"', state.expected.label), target: state.expected });
     }
-    if (state.tokenOwner) options.push({ title: `Usar "${state.tokenOwner.label}"`, target: state.tokenOwner });
-    options.push({ title: 'Fazer login de novo' });
+    if (state.tokenOwner) options.push({ title: vscode.l10n.t('Use "{0}"', state.tokenOwner.label), target: state.tokenOwner });
+    options.push({ title: vscode.l10n.t('Log in again') });
 
+    const who = state.expected?.label ?? state.profile?.emailAddress ?? vscode.l10n.t('an unknown account');
+    const owner = state.tokenOwner ? `"${state.tokenOwner.label}"` : vscode.l10n.t('another account');
     const choice = await vscode.window.showWarningMessage(
-      'O login do Claude Code está inconsistente.',
+      vscode.l10n.t('The Claude Code login is inconsistent.'),
       {
         modal: true,
         detail:
-          `O perfil é de ${state.expected?.label ?? state.profile?.emailAddress ?? 'uma conta desconhecida'}, ` +
-          `mas os tokens em disco são de ${state.tokenOwner ? `"${state.tokenOwner.label}"` : 'outra conta'}. ` +
-          'Isso acontece quando uma sessão aberta renova o token depois de uma troca.' +
-          (state.tokenOwner ? ' Os tokens novos já foram guardados na conta dona deles.' : ''),
+          vscode.l10n.t('The profile belongs to {0}, but the tokens on disk belong to {1}. This happens when an open session refreshes its token after a switch.', who, owner) +
+          (state.tokenOwner ? ' ' + vscode.l10n.t('The new tokens were already saved to the account they belong to.') : ''),
       },
       ...options,
     );
     if (!choice) return;
     if (!choice.target) return addAccount();
-    if (!(await unlock(choice.target, 'restaurar esta conta'))) return;
+    if (!(await unlock(choice.target, vscode.l10n.t('restore this account')))) return;
     await switcher.switchTo(choice.target.id);
+    await syncPrivateHistory(choice.target.id);
     await ctx.refresh();
     if (choice.reload) await vscode.commands.executeCommand('workbench.action.reloadWindow');
   }
 
   async function rename(arg?: AccountMeta): Promise<void> {
-    const account = await pickAccount('Qual conta renomear?', arg);
-    if (!account || !(await unlock(account, 'renomear'))) return;
+    const account = await pickAccount(vscode.l10n.t('Which account to rename?'), arg);
+    if (!account || !(await unlock(account, vscode.l10n.t('rename')))) return;
     const label = await vscode.window.showInputBox({
-      prompt: 'Novo apelido',
+      prompt: vscode.l10n.t('New nickname'),
       value: account.label,
-      validateInput: (v) => (v.trim() ? undefined : 'Informe um apelido'),
+      validateInput: (v) => (v.trim() ? undefined : vscode.l10n.t('Enter a nickname')),
     });
     if (label === undefined) return;
     await vault.rename(account.id, label.trim());
     await ctx.refresh();
   }
 
+  async function setOwner(arg?: AccountMeta): Promise<void> {
+    const account = await pickAccount(vscode.l10n.t('Whose account is it?'), arg);
+    if (!account || !(await unlock(account, vscode.l10n.t('change the owner')))) return;
+    const known = [...new Set(vault.list().map((a) => a.owner).filter((o): o is string => !!o))];
+    const owner = await vscode.window.showInputBox({
+      title: vscode.l10n.t('Person who owns "{0}"', account.label),
+      prompt: vscode.l10n.t('When this account hits its limit, Tag Team only suggests other accounts of the same person. Known: {0}', known.join(', ') || '—'),
+      value: account.owner ?? '',
+      placeHolder: vscode.l10n.t('e.g. Gabriel'),
+    });
+    if (owner === undefined) return;
+    await vault.updateMeta(account.id, { owner: owner.trim() || undefined });
+    await ctx.refresh();
+  }
+
   async function remove(arg?: AccountMeta): Promise<void> {
-    const account = await pickAccount('Qual conta remover do switcher?', arg);
-    if (!account || !(await unlock(account, 'remover'))) return;
+    const account = await pickAccount(vscode.l10n.t('Which account to remove from Tag Team?'), arg);
+    if (!account || !(await unlock(account, vscode.l10n.t('remove')))) return;
+    const removeLabel = vscode.l10n.t('Remove');
     const ok = await vscode.window.showWarningMessage(
-      `Remover "${account.label}" (${account.email}) do switcher? O login atual do Claude Code não é alterado.`,
+      vscode.l10n.t('Remove "{0}" ({1}) from Tag Team? The current Claude Code login is not changed.', account.label, account.email),
       { modal: true },
-      'Remover',
+      removeLabel,
     );
     if (!ok) return;
     await vault.remove(account.id);
@@ -363,79 +440,235 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   }
 
   async function setPin(arg?: AccountMeta): Promise<void> {
-    const account = await pickAccount('Definir PIN de qual conta?', arg);
-    if (!account || !(await unlock(account, 'trocar o PIN'))) return;
+    const account = await pickAccount(vscode.l10n.t('Set the PIN for which account?'), arg);
+    if (!account || !(await unlock(account, vscode.l10n.t('change the PIN')))) return;
     const pin = await askNewPin(account);
     if (pin === undefined) return;
     await vault.setPin(account.id, pin);
     await ctx.refresh();
-    vscode.window.showInformationMessage(`PIN definido para "${account.label}".`);
+    const minutes = config().get<number>('pin.autoLockMinutes', 30);
+    vscode.window.showInformationMessage(
+      minutes > 0
+        ? vscode.l10n.t('PIN set for "{0}". It locks automatically after {1} minutes away from VS Code.', account.label, minutes)
+        : vscode.l10n.t('PIN set for "{0}".', account.label),
+    );
   }
 
   async function clearPin(arg?: AccountMeta): Promise<void> {
-    const account = await pickAccount('Remover PIN de qual conta?', arg);
+    const account = await pickAccount(vscode.l10n.t('Remove the PIN from which account?'), arg);
     if (!account) return;
     if (!account.locked) {
-      vscode.window.showInformationMessage(`"${account.label}" não tem PIN.`);
+      vscode.window.showInformationMessage(vscode.l10n.t('"{0}" has no PIN.', account.label));
       return;
     }
-    if (!(await unlock(account, 'remover o PIN'))) return;
+    if (!(await unlock(account, vscode.l10n.t('remove the PIN')))) return;
     await vault.setPin(account.id, undefined);
     await ctx.refresh();
-    vscode.window.showInformationMessage(`PIN removido de "${account.label}".`);
+    vscode.window.showInformationMessage(vscode.l10n.t('PIN removed from "{0}".', account.label));
+  }
+
+  async function lockNow(): Promise<void> {
+    const state = await switcher.state();
+    if (state.kind !== 'ok') {
+      vscode.window.showInformationMessage(vscode.l10n.t('No saved account is active to lock.'));
+      return;
+    }
+    if (!state.meta.locked) {
+      const setPinLabel = vscode.l10n.t('Set PIN');
+      const choice = await vscode.window.showInformationMessage(vscode.l10n.t('Set a PIN for "{0}" first; unlocking asks for it.', state.meta.label), setPinLabel);
+      if (choice) await setPin(state.meta);
+      return;
+    }
+    await lockActive(state.meta);
+  }
+
+  /** Bloqueia a conta ativa (também usado pelo bloqueio automático). */
+  async function lockActive(meta: AccountMeta): Promise<void> {
+    await switcher.lock();
+    ctx.log(`Locked "${meta.label}"`);
+    await ctx.refresh();
+  }
+
+  async function unlockCommand(): Promise<void> {
+    const state = await switcher.state();
+    if (state.kind !== 'locked') {
+      vscode.window.showInformationMessage(vscode.l10n.t('No account is locked.'));
+      return;
+    }
+    if (!(await unlock(state.meta, vscode.l10n.t('unlock')))) return;
+    await switcher.switchTo(state.meta.id);
+    await syncPrivateHistory(state.meta.id);
+    ctx.log(`Unlocked "${state.meta.label}"`);
+    await ctx.refresh();
+  }
+
+  async function terminateSessions(): Promise<void> {
+    const processes = await findClaudeProcesses();
+    if (processes.length === 0) {
+      vscode.window.showInformationMessage(vscode.l10n.t('No Claude Code sessions are open.'));
+      return;
+    }
+    const closeLabel = vscode.l10n.t('Close sessions');
+    const choice = await vscode.window.showWarningMessage(
+      vscode.l10n.t('Close {0} Claude Code session(s)?', processes.length),
+      { modal: true, detail: vscode.l10n.t('Conversations are saved and can be resumed with /resume. This includes Claude panels in other VS Code windows.') },
+      closeLabel,
+    );
+    if (!choice) return;
+    const closed = await terminateClaudeProcesses(processes);
+    ctx.log(`Closed ${closed} Claude Code session(s)`);
+    vscode.window.setStatusBarMessage(`$(check) ${vscode.l10n.t('{0} session(s) closed', closed)}`, 5000);
   }
 
   async function renewNow(arg?: AccountMeta): Promise<void> {
-    const account = await pickAccount('Renovar o login de qual conta?', arg);
+    const account = await pickAccount(vscode.l10n.t('Renew the login of which account?'), arg);
     if (!account) return;
     if (account.id === (await switcher.activeId())) {
-      vscode.window.showInformationMessage('A conta ativa é renovada pelo próprio Claude Code.');
+      vscode.window.showInformationMessage(vscode.l10n.t('The active account is renewed by Claude Code itself.'));
       return;
     }
     const result = await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: `Renovando login de "${account.label}"…` },
+      { location: vscode.ProgressLocation.Notification, title: vscode.l10n.t('Renewing login of "{0}"…', account.label) },
       () => ctx.keepAlive.renewNow(account.id),
     );
     await ctx.refresh();
     if (!result) {
-      vscode.window.showWarningMessage('Outra janela do VS Code está renovando agora. Tente de novo em instantes.');
+      vscode.window.showWarningMessage(vscode.l10n.t('Another VS Code window is renewing right now. Try again in a moment.'));
     } else if (result.outcome === 'renewed') {
-      ctx.log(`Renovação manual de "${account.label}": ok`);
-      vscode.window.showInformationMessage(`Login de "${account.label}" renovado.`);
+      ctx.log(`Manual renewal of "${account.label}": ok`);
+      vscode.window.showInformationMessage(vscode.l10n.t('Login of "{0}" renewed.', account.label));
     } else if (result.outcome === 'needsLogin') {
-      ctx.log(`Renovação manual de "${account.label}": servidor recusou`);
-      const login = await vscode.window.showWarningMessage(`O servidor recusou o login salvo de "${account.label}".`, 'Fazer login de novo');
+      ctx.log(`Manual renewal of "${account.label}": rejected by server`);
+      const relogin = vscode.l10n.t('Log in again');
+      const login = await vscode.window.showWarningMessage(vscode.l10n.t('The server rejected the saved login of "{0}".', account.label), relogin);
       if (login) await addAccount(account.email);
     } else {
-      ctx.log(`Renovação manual de "${account.label}": erro ${result.message}`);
-      vscode.window.showErrorMessage(`Não foi possível renovar "${account.label}": ${result.message}`);
+      ctx.log(`Manual renewal of "${account.label}": error ${result.message}`);
+      vscode.window.showErrorMessage(vscode.l10n.t('Could not renew "{0}": {1}', account.label, result.message ?? ''));
     }
+  }
+
+  async function setProjectAccount(arg?: AccountMeta): Promise<void> {
+    if (!vscode.workspace.workspaceFolders?.length) {
+      vscode.window.showInformationMessage(vscode.l10n.t('Open a folder or workspace first.'));
+      return;
+    }
+    const account = await pickAccount(vscode.l10n.t('Which account should this project use?'), arg);
+    if (!account) return;
+    await config().update('preferredAccount', account.email, vscode.ConfigurationTarget.Workspace);
+    vscode.window.showInformationMessage(vscode.l10n.t('This project now prefers "{0}". Tag Team suggests switching when you open it.', account.label));
+  }
+
+  async function clearProjectAccount(): Promise<void> {
+    await config().update('preferredAccount', undefined, vscode.ConfigurationTarget.Workspace);
+    vscode.window.showInformationMessage(vscode.l10n.t('This project no longer has a preferred account.'));
+  }
+
+  async function enablePrivateHistory(): Promise<void> {
+    const ph = ctx.privateHistory;
+    if (!ph.supported) {
+      vscode.window.showWarningMessage(vscode.l10n.t('Private history is not supported on Windows yet.'));
+      return;
+    }
+    if ((await ph.status()) === 'on') {
+      vscode.window.showInformationMessage(vscode.l10n.t('Private history is already on.'));
+      return;
+    }
+    const state = await switcher.state();
+    if (state.kind !== 'ok') {
+      vscode.window.showWarningMessage(vscode.l10n.t('Save the current account first: the existing history becomes that account\'s.'));
+      return;
+    }
+    const processes = await findClaudeProcesses();
+    const enable = vscode.l10n.t('Turn on');
+    const choice = await vscode.window.showWarningMessage(
+      vscode.l10n.t('Turn on private history per account?'),
+      {
+        modal: true,
+        detail:
+          vscode.l10n.t('Conversations (/resume), prompt history, checkpoints, plans and todos become separate per account. Your current history ({0}) becomes the history of "{1}". Other accounts start empty.', '~/.claude/projects, history.jsonl…', state.meta.label) +
+          (processes.length ? '\n\n' + vscode.l10n.t('{0} open session(s) will be closed first.', processes.length) : '') +
+          '\n\n' + vscode.l10n.t('Nothing is deleted: turning it off brings this history back.'),
+      },
+      enable,
+    );
+    if (!choice) return;
+    if (processes.length) await terminateClaudeProcesses(processes);
+    await ph.enable(state.meta.id);
+    await config().update('privateHistory.enabled', true, vscode.ConfigurationTarget.Global);
+    ctx.log(`Private history enabled; current history assigned to "${state.meta.label}"`);
+    vscode.window.showInformationMessage(vscode.l10n.t('Private history is on. Each account now has its own conversations.'));
+  }
+
+  async function disablePrivateHistory(): Promise<void> {
+    const ph = ctx.privateHistory;
+    if ((await ph.status()) === 'off') {
+      await config().update('privateHistory.enabled', false, vscode.ConfigurationTarget.Global);
+      vscode.window.showInformationMessage(vscode.l10n.t('Private history is already off.'));
+      return;
+    }
+    const owner = await ph.currentSlotOwner(vault.list().map((a) => a.id));
+    if (!owner) {
+      vscode.window.showErrorMessage(vscode.l10n.t('Could not tell whose history is active; nothing was changed. See "Tag Team: Diagnostics".'));
+      return;
+    }
+    const meta = vault.find(owner);
+    const disable = vscode.l10n.t('Turn off');
+    const choice = await vscode.window.showWarningMessage(
+      vscode.l10n.t('Turn off private history?'),
+      {
+        modal: true,
+        detail: vscode.l10n.t('The history of "{0}" goes back to ~/.claude and is shared again. The other accounts\' histories stay stored in {1}.', meta?.label ?? owner, ph.storeDir),
+      },
+      disable,
+    );
+    if (!choice) return;
+    const processes = await findClaudeProcesses();
+    if (processes.length) await terminateClaudeProcesses(processes);
+    await ph.disable(owner);
+    await config().update('privateHistory.enabled', false, vscode.ConfigurationTarget.Global);
+    ctx.log(`Private history disabled; "${meta?.label ?? owner}" history restored`);
+  }
+
+  async function diagnostics(): Promise<void> {
+    const markdown = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: vscode.l10n.t('Running diagnostics…') },
+      () => ctx.diagnostics(),
+    );
+    const doc = await vscode.workspace.openTextDocument({ language: 'markdown', content: markdown });
+    await vscode.window.showTextDocument(doc, { preview: false });
   }
 
   /** Menu "⋯" de uma conta no painel lateral. */
   async function accountActions(arg?: AccountMeta): Promise<void> {
-    const account = await pickAccount('Qual conta?', arg);
+    const account = await pickAccount(vscode.l10n.t('Which account?'), arg);
     if (!account) return;
     const active = account.id === (await switcher.activeId());
     const expired = tokenHealth(account) === 'expired';
     type Item = vscode.QuickPickItem & { run: () => Promise<void> };
+    const separator: Item = { label: '', kind: vscode.QuickPickItemKind.Separator, run: async () => {} };
     const items: Item[] = [
-      ...(!active && !expired ? [{ label: '$(arrow-swap) Usar esta conta', run: () => switchToAccount(account) }] : []),
-      ...(expired ? [{ label: '$(sign-in) Fazer login de novo', run: () => addAccount(account.email) }] : []),
-      { label: '$(edit) Renomear', run: () => rename(account) },
+      ...(!active && !expired ? [{ label: `$(arrow-swap) ${vscode.l10n.t('Use this account')}`, run: () => switchToAccount(account) }] : []),
+      ...(expired ? [{ label: `$(sign-in) ${vscode.l10n.t('Log in again')}`, run: () => addAccount(account.email) }] : []),
+      ...(active && account.locked ? [{ label: `$(lock) ${vscode.l10n.t('Lock now')}`, run: () => lockActive(account) }] : []),
+      { label: `$(edit) ${vscode.l10n.t('Rename')}`, run: () => rename(account) },
+      { label: `$(person) ${vscode.l10n.t('Set owner')}`, description: account.owner, run: () => setOwner(account) },
       account.locked
-        ? { label: '$(unlock) Remover PIN', run: () => clearPin(account) }
-        : { label: '$(lock) Definir PIN', description: 'pede o PIN para trocar, renomear ou remover', run: () => setPin(account) },
-      ...(!active && !expired ? [{ label: '$(sync) Renovar login agora', run: () => renewNow(account) }] : []),
-      { label: '', kind: vscode.QuickPickItemKind.Separator, run: async () => {} },
-      { label: '$(trash) Remover do Tag Team', description: 'não altera o login do Claude Code', run: () => remove(account) },
+        ? { label: `$(unlock) ${vscode.l10n.t('Remove PIN')}`, run: () => clearPin(account) }
+        : { label: `$(lock) ${vscode.l10n.t('Set PIN')}`, description: vscode.l10n.t('asked to switch, rename, remove and unlock'), run: () => setPin(account) },
+      ...(vscode.workspace.workspaceFolders?.length
+        ? [{ label: `$(folder) ${vscode.l10n.t('Use in this project')}`, description: vscode.l10n.t('suggests this account when the project opens'), run: () => setProjectAccount(account) }]
+        : []),
+      ...(!active && !expired ? [{ label: `$(sync) ${vscode.l10n.t('Renew login now')}`, run: () => renewNow(account) }] : []),
+      separator,
+      { label: `$(trash) ${vscode.l10n.t('Remove from Tag Team')}`, description: vscode.l10n.t("doesn't change the Claude Code login"), run: () => remove(account) },
     ];
-    const pick = await vscode.window.showQuickPick(items, { title: `${account.label} · ${account.email}`, placeHolder: 'O que fazer com esta conta?' });
+    const pick = await vscode.window.showQuickPick(items, { title: `${account.label} · ${account.email}`, placeHolder: vscode.l10n.t('What do you want to do with this account?') });
     await pick?.run();
   }
 
   async function switchToCommand(arg?: AccountMeta): Promise<void> {
-    const target = await pickAccount('Trocar para qual conta?', arg);
+    const target = await pickAccount(vscode.l10n.t('Switch to which account?'), arg);
     if (target) await switchToAccount(target);
   }
 
@@ -443,11 +676,14 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     const state = await switcher.state();
     const text =
       state.kind === 'loggedOut'
-        ? 'Claude Code está sem login.'
-        : state.kind === 'mismatch'
-          ? 'Login inconsistente: rode "Tag Team: Corrigir login".'
-          : `Conta ativa: ${state.kind === 'ok' ? state.meta.label : defaultLabel(state.snapshot.oauthAccount)} ` +
-            `(${state.snapshot.oauthAccount.emailAddress})${state.kind === 'unsaved' ? ', não salva no switcher' : ''}`;
+        ? vscode.l10n.t('Claude Code is logged out.')
+        : state.kind === 'locked'
+          ? vscode.l10n.t('"{0}" is locked.', state.meta.label)
+          : state.kind === 'mismatch'
+            ? vscode.l10n.t('Inconsistent login: run "Tag Team: Fix Login".')
+            : state.kind === 'ok'
+              ? vscode.l10n.t('Active account: {0} ({1})', state.meta.label, state.snapshot.oauthAccount.emailAddress)
+              : vscode.l10n.t('Active account: {0} ({1}), not saved in Tag Team', defaultLabel(state.snapshot.oauthAccount), state.snapshot.oauthAccount.emailAddress);
     vscode.window.showInformationMessage(text);
   }
 
@@ -456,6 +692,7 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     try {
       await fn(arg && typeof arg === 'object' && 'id' in arg ? (arg as AccountMeta) : undefined);
     } catch (err) {
+      ctx.log(`Error: ${(err as Error).stack ?? err}`);
       vscode.window.showErrorMessage(`Tag Team: ${(err as Error).message}`);
     }
   };
@@ -463,17 +700,30 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   return [
     vscode.commands.registerCommand('tagTeam.switch', guarded(switchAccount)),
     vscode.commands.registerCommand('tagTeam.switchTo', guarded(switchToCommand)),
+    vscode.commands.registerCommand('tagTeam.toggleLast', guarded(toggleLast)),
     vscode.commands.registerCommand('tagTeam.add', guarded((arg) => addAccount(arg?.email))),
     vscode.commands.registerCommand('tagTeam.accountActions', guarded(accountActions)),
     vscode.commands.registerCommand('tagTeam.saveCurrent', guarded(saveCurrent)),
     vscode.commands.registerCommand('tagTeam.repair', guarded(repair)),
     vscode.commands.registerCommand('tagTeam.rename', guarded(rename)),
+    vscode.commands.registerCommand('tagTeam.setOwner', guarded(setOwner)),
     vscode.commands.registerCommand('tagTeam.remove', guarded(remove)),
     vscode.commands.registerCommand('tagTeam.setPin', guarded(setPin)),
     vscode.commands.registerCommand('tagTeam.clearPin', guarded(clearPin)),
+    vscode.commands.registerCommand('tagTeam.lock', guarded(lockNow)),
+    vscode.commands.registerCommand('tagTeam.unlock', guarded(unlockCommand)),
+    vscode.commands.registerCommand('tagTeam.terminateSessions', guarded(terminateSessions)),
+    vscode.commands.registerCommand('tagTeam.setProjectAccount', guarded(setProjectAccount)),
+    vscode.commands.registerCommand('tagTeam.clearProjectAccount', guarded(clearProjectAccount)),
+    vscode.commands.registerCommand('tagTeam.enablePrivateHistory', guarded(enablePrivateHistory)),
+    vscode.commands.registerCommand('tagTeam.disablePrivateHistory', guarded(disablePrivateHistory)),
+    vscode.commands.registerCommand('tagTeam.diagnostics', guarded(diagnostics)),
     vscode.commands.registerCommand('tagTeam.showActive', guarded(showActive)),
     vscode.commands.registerCommand('tagTeam.refresh', guarded(async () => void (await ctx.refresh(true)))),
     vscode.commands.registerCommand('tagTeam.renewNow', guarded(renewNow)),
     vscode.commands.registerCommand('tagTeam.showLog', guarded(async () => ctx.showLog())),
+    // Usado pelo bloqueio automático do controller.
+    vscode.commands.registerCommand('tagTeam.internal.lockActive', guarded(async (meta) => meta && lockActive(meta))),
+    vscode.commands.registerCommand('tagTeam.internal.switchToAccount', guarded(async (meta) => meta && switchToAccount(meta))),
   ];
 }

@@ -5,5 +5,7 @@
 !resources/icon.png
 !resources/accounts.svg
 !media/**
+!l10n/**
+!package.nls*.json
 !CHANGELOG.md
 !LICENSE

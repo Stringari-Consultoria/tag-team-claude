@@ -4,23 +4,30 @@ Share one machine, keep separate Claude Code logins. Save each person's account 
 
 > **Not affiliated with Anthropic.** "Claude" and "Claude Code" are trademarks of Anthropic, PBC. This extension manages the login files that Claude Code already stores on your machine.
 >
-> The UI is currently in Brazilian Portuguese.
+> Available in English and Brazilian Portuguese (follows your VS Code display language).
 
 ## Features
 
-- **One-click switching** from the status bar or the **Tag Team** sidebar.
+- **One-click switching** from the status bar or the **Tag Team** sidebar. **Ctrl+Alt+A** (⌘⌥A) opens the list, and **Ctrl+Alt+Shift+A** (⌘⌥⇧A) switches back to the previous account.
+- **"Who is using Claude Code?"** When VS Code opens, or when someone comes back after a while away, Tag Team asks which account to use, so nobody works on someone else's account by accident.
 - **Add an account** without logging anyone out. The extension runs `claude auth login` and saves the new account when the browser login finishes.
-- **Usage limits per account:** the 5-hour session window and the weekly window (plus weekly Opus/Sonnet when your plan has them), with reset times. The status bar changes color at 75% and 90%.
-- **Stale-session protection:** after a switch, a Claude Code session that is still open may refresh its token and overwrite the new login. Tag Team detects this, keeps the refreshed token with the account it belongs to, and offers a one-click repair.
-- **Login expiry tracking:** idle accounts show when their login will expire.
+- **Usage limits per account:** the 5-hour session window and the weekly window (plus weekly Opus/Sonnet when your plan has them), with live reset countdowns and a 7-day chart of time used on the machine.
+- **Usage alerts** at 80% and 95%, plus a notice when the 5-hour window frees up. When your account is at its limit, Tag Team can suggest another account **of the same person**. It never suggests a teammate's account: rotating other people's accounts to dodge limits goes against Anthropic's terms.
+- **PIN and auto-lock:** switching to a PIN-protected account asks for the PIN. After 30 minutes away from every VS Code window, the account locks itself, and Claude Code stays logged out until someone unlocks it.
+- **Private history per account (optional):** conversations (`/resume`), prompt history, checkpoints, plans and todos become separate per account. Nothing is deleted, and turning it off brings the history back.
+- **Close stale sessions:** an open Claude Code session keeps the previous account and can write it back when it refreshes its token. Tag Team can close those sessions for you, and it detects and repairs a swapped login.
+- **Per-project account:** a folder can prefer an account, and Tag Team suggests switching when you open it.
+- **Diagnostics:** one command checks the keyring, files, endpoints and versions, and produces a report with no tokens and masked emails.
 - **Optional keep-alive (experimental, off by default):** renews idle accounts' logins before they expire.
-- **Optional PIN per account,** so nobody switches into your account by accident.
 
 ## Getting started
 
 1. With your account logged in to Claude Code, run **Tag Team: Salvar conta atual** (save current account).
 2. For a teammate, run **Tag Team: Adicionar conta** (add account). They sign in in the browser, and the account is saved.
-3. Click the account in the status bar, or use the sidebar, to switch.
+3. Click the account in the status bar, use the sidebar, or press **Ctrl+Alt+A**.
+4. Optional: **Set PIN** on your account, **Set owner** on each account, and **Turn On Private History per Account**.
+
+The **Get started with Tag Team** walkthrough (Help → Welcome) shows the same steps.
 
 Don't use `/logout` to switch: it can revoke the saved token on the server.
 
@@ -42,9 +49,16 @@ Refresh tokens last about 30 days. The active account is refreshed by Claude Cod
 
 | Setting | Default | |
 |---|---|---|
-| `tagTeam.openSessionsOnSwitch` | `switch` | What to do with open Claude Code sessions when switching: `switch`, `ask` or `reload` |
+| `tagTeam.openSessionsOnSwitch` | `switch` | What to do with open Claude Code sessions when switching: `switch`, `ask`, `terminate` or `reload`. With private history on, Tag Team always asks. |
+| `tagTeam.askOnStartup` | `true` | Ask "who is using Claude Code?" when VS Code opens (with 2+ accounts) |
+| `tagTeam.askOnReturnMinutes` | `20` | Ask again after this many minutes away (`0` turns it off) |
+| `tagTeam.pin.autoLockMinutes` | `30` | Lock a PIN-protected account after this many minutes away (`0` turns it off) |
 | `tagTeam.usage.enabled` | `true` | Show usage limits in the sidebar and status bar |
 | `tagTeam.statusBar.showUsage` | `true` | Show 5h/weekly usage next to the account name |
+| `tagTeam.alerts.enabled` | `true` | Notify when crossing usage thresholds |
+| `tagTeam.alerts.thresholds` | `[80, 95]` | Thresholds, in % |
+| `tagTeam.alerts.notifyReset` | `true` | Notify when the 5-hour window frees up |
+| `tagTeam.preferredAccount` | — | Workspace setting: the email of the account this project prefers |
 | `tagTeam.keepAlive.enabled` | `false` | Experimental: renew idle accounts before they expire |
 | `tagTeam.keepAlive.renewDaysBefore` | `7` | Days before expiry to renew |
 
@@ -52,9 +66,9 @@ Refresh tokens last about 30 days. The active account is refreshed by Claude Cod
 
 | | Tokens | Open-session detection | Tested |
 |---|---|---|---|
-| Linux | `~/.claude/.credentials.json` | `/proc` | yes (incl. Flatpak VS Code) |
-| Windows | `%USERPROFILE%\.claude\.credentials.json` | `tasklist` (`claude.exe` only) | no |
-| macOS | Keychain, falling back to the file | `ps` | no |
+| Linux | `~/.claude/.credentials.json` | `/proc` | yes (incl. Flatpak VS Code); CI unit + end-to-end |
+| Windows | `%USERPROFILE%\.claude\.credentials.json` | `tasklist` (`claude.exe` only) | CI unit tests; private history not supported yet |
+| macOS | Keychain, falling back to the file | `ps` | CI unit tests |
 
 ## Security notes
 
@@ -66,6 +80,8 @@ Refresh tokens last about 30 days. The active account is refreshed by Claude Cod
 ```sh
 npm install
 npm test          # unit tests (vitest)
+npm run test:e2e  # end-to-end tests in a real VS Code, against a fake Claude config dir
+npm run l10n:export  # refresh l10n/bundle.l10n.json after adding strings; add the pt-BR text to bundle.l10n.pt-br.json
 npm run package   # typecheck + tests + .vsix
 ```
 

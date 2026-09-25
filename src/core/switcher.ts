@@ -9,6 +9,7 @@ export class InconsistentLoginError extends Error {}
 
 /**
  * - loggedOut: sem credenciais.
+ * - locked: a extensão tirou o login dos arquivos (bloqueio por inatividade de conta com PIN).
  * - unsaved: login consistente de uma conta que não está no cofre.
  * - ok: login consistente de uma conta salva (snapshot já atualizado).
  * - mismatch: os tokens em disco não são da conta do perfil (`expected`). Acontece quando uma sessão
@@ -17,6 +18,8 @@ export class InconsistentLoginError extends Error {}
  */
 export type ActiveState =
   | { kind: 'loggedOut' }
+  /** Bloqueada por inatividade: sem login nos arquivos do Claude Code; desbloqueia com o PIN. */
+  | { kind: 'locked'; meta: AccountMeta }
   | { kind: 'unsaved'; snapshot: AccountSnapshot }
   | { kind: 'ok'; meta: AccountMeta; snapshot: AccountSnapshot }
   | { kind: 'mismatch'; profile?: OauthAccount; expected?: AccountMeta; tokenOwner?: AccountMeta };
@@ -60,7 +63,7 @@ export class Switcher {
   saveActive(label?: string): Promise<AccountMeta | undefined> {
     return this.serialize(async () => {
       const state = await this.reconcile();
-      if (state.kind === 'loggedOut') return undefined;
+      if (state.kind === 'loggedOut' || state.kind === 'locked') return undefined;
       if (state.kind === 'mismatch') {
         throw new InconsistentLoginError('Os tokens em disco não pertencem à conta do perfil. Troque para uma conta salva ou faça login de novo.');
       }
@@ -75,7 +78,7 @@ export class Switcher {
       if (!target || !meta) throw new AccountNotFoundError(`Conta ${id} não está salva`);
 
       // Guarda o token mais recente da conta que está saindo (o Claude Code rotaciona o refresh token).
-      await this.reconcile();
+      const before = await this.reconcile();
       const previousCredentials = await this.credentials.read();
 
       await this.credentials.write(target.credentials);
@@ -87,14 +90,48 @@ export class Switcher {
         else await this.credentials.clear();
         throw err;
       }
+      const leftId = before.kind === 'ok' || before.kind === 'locked' ? before.meta.id : undefined;
+      if (leftId && leftId !== id) await this.vault.setPreviousId(leftId);
+      await this.vault.setLockedId(undefined);
       return meta;
+    });
+  }
+
+  /**
+   * Tira o login da conta ativa dos arquivos do Claude Code, mantendo os tokens no cofre.
+   * Usado no bloqueio por inatividade; `switchTo` desbloqueia.
+   */
+  lock(): Promise<AccountMeta | undefined> {
+    return this.serialize(async () => {
+      const state = await this.reconcile();
+      if (state.kind !== 'ok') return undefined;
+      await this.credentials.clear();
+      await patchOauthAccount(this.paths, undefined);
+      await this.vault.setLockedId(state.meta.id);
+      return state.meta;
     });
   }
 
   private async reconcile(): Promise<ActiveState> {
     const [credentials, profile] = await Promise.all([this.credentials.read(), readOauthAccount(this.paths)]);
-    if (!credentials) return { kind: 'loggedOut' };
-    if (!profile) return { kind: 'mismatch' };
+    const lockedId = this.vault.lockedId();
+    const locked = lockedId ? this.vault.find(lockedId) : undefined;
+
+    if (!credentials) {
+      if (locked && !profile) return { kind: 'locked', meta: locked };
+      return { kind: 'loggedOut' };
+    }
+    if (!profile) {
+      // Tokens sem perfil: uma sessão antiga renovou depois de um bloqueio ou logout local.
+      const tokenOwner = await this.captureOrphan(credentials);
+      if (locked) {
+        // Uma sessão antiga não pode desfazer o bloqueio.
+        await this.credentials.clear();
+        return { kind: 'locked', meta: locked };
+      }
+      return { kind: 'mismatch', tokenOwner };
+    }
+    if (locked) await this.vault.setLockedId(undefined);
 
     const id = accountId(profile);
     const expected = this.vault.find(id);
@@ -114,6 +151,21 @@ export class Switcher {
       if (ownerSnapshot) await this.vault.save({ credentials, oauthAccount: ownerSnapshot.oauthAccount });
     }
     return { kind: 'mismatch', profile, expected, tokenOwner };
+  }
+
+  /** Guarda tokens sem perfil na conta dona deles, se der para identificá-la. */
+  private async captureOrphan(credentials: CredentialsFile): Promise<AccountMeta | undefined> {
+    let owner: AccountMeta | undefined;
+    const org = credentials.organizationUuid;
+    if (typeof org === 'string') owner = this.findOwner({ organizationUuid: org });
+    if (!owner) {
+      const identified = await this.identify?.(credentials);
+      if (identified) owner = this.findOwner(identified);
+    }
+    const snapshot = owner && (await this.vault.load(owner.id));
+    if (!owner || !snapshot) return undefined;
+    if (!sameTokens(snapshot.credentials, credentials)) await this.vault.save({ credentials, oauthAccount: snapshot.oauthAccount });
+    return owner;
   }
 
   /** Dono dos tokens quando ele não é a conta do perfil; undefined se for a mesma conta ou não der para saber. */

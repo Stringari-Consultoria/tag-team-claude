@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2b3a67"/>
+      <stop offset="1" stop-color="#16213e"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="56" fill="url(#bg)"/>
+  <!-- pessoa da esquerda -->
+  <circle cx="92" cy="92" r="30" fill="#f4a261"/>
+  <path d="M40 196c0-32 23-56 52-56s52 24 52 56z" fill="#f4a261"/>
+  <!-- pessoa da direita -->
+  <circle cx="166" cy="84" r="26" fill="#8ecae6"/>
+  <path d="M122 186c2-28 21-48 44-48 25 0 46 22 46 50z" fill="#8ecae6" opacity="0.95"/>
+  <!-- setas de troca -->
+  <g fill="none" stroke="#ffffff" stroke-width="12" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M104 222h64"/>
+    <path d="M152 206l16 16-16 16"/>
+  </g>
+</svg>

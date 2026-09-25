@@ -1,0 +1,615 @@
+import { promises as fs } from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { BACKUP_SUFFIX, patchOauthAccount, readClaudeUsageCache, readCredentials, readOauthAccount, type ClaudeUsageCache, type CredentialsFile, type OauthAccount } from '../src/core/claudeFiles';
+import { hasReset, parseUsage, UsageCache, type FetchUsage } from '../src/core/usage';
+import { UsageService } from '../src/core/usageService';
+import { createTokenRefresher, type RefreshTokens } from '../src/core/tokenRefresh';
+import { KeepAlive } from '../src/core/keepAlive';
+import { withFileLock } from '../src/core/fileLock';
+import { resolveClaudePaths, type ClaudePaths } from '../src/core/paths';
+import { fromProc, parsePs, parseTasklist } from '../src/core/processGuard';
+import { createCredentialStore, FallbackCredentialStore, FileCredentialStore, KeychainCredentialStore, keychainServiceName, type CommandRunner } from '../src/core/credentialStore';
+import type { TokenOwner } from '../src/core/profile';
+import { InconsistentLoginError, Switcher } from '../src/core/switcher';
+import { EXPIRING_WINDOW_MS, tokenHealth, Vault, type AccountMeta, type KeyValueStore, type SecretStore } from '../src/core/vault';
+
+function memorySecrets(): SecretStore & { data: Map<string, string> } {
+  const data = new Map<string, string>();
+  return {
+    data,
+    get: async (k) => data.get(k),
+    store: async (k, v) => void data.set(k, v),
+    delete: async (k) => void data.delete(k),
+  };
+}
+
+function memoryState(): KeyValueStore {
+  const data = new Map<string, unknown>();
+  return { get: <T>(k: string) => data.get(k) as T | undefined, update: async (k, v) => void data.set(k, v) };
+}
+
+function creds(tag: string, org: string): CredentialsFile {
+  return {
+    claudeAiOauth: { accessToken: `access-${tag}`, refreshToken: `refresh-${tag}`, subscriptionType: 'max' },
+    organizationUuid: org,
+  };
+}
+
+function account(tag: string, org: string): OauthAccount {
+  return { accountUuid: `uuid-${tag}`, emailAddress: `${tag}@example.com`, organizationUuid: org, displayName: tag };
+}
+
+let home: string;
+let paths: ClaudePaths;
+
+async function login(tag: string, org: string, extra: Record<string, unknown> = {}) {
+  await fs.mkdir(paths.configDir, { recursive: true });
+  await fs.writeFile(paths.credentialsFile, JSON.stringify(creds(tag, org)), { mode: 0o600 });
+  await fs.writeFile(paths.globalConfigFile, JSON.stringify({ ...extra, oauthAccount: account(tag, org) }, null, 2), { mode: 0o644 });
+}
+
+beforeEach(async () => {
+  home = await fs.mkdtemp(path.join(os.tmpdir(), 'claude-switcher-'));
+  paths = resolveClaudePaths({}, home);
+});
+
+afterEach(async () => {
+  await fs.rm(home, { recursive: true, force: true });
+});
+
+describe('resolveClaudePaths', () => {
+  it('usa ~/.claude e ~/.claude.json por padrão', () => {
+    expect(resolveClaudePaths({}, '/h')).toEqual({
+      configDir: '/h/.claude',
+      credentialsFile: '/h/.claude/.credentials.json',
+      globalConfigFile: '/h/.claude.json',
+    });
+  });
+
+  it('respeita CLAUDE_CONFIG_DIR', () => {
+    expect(resolveClaudePaths({ CLAUDE_CONFIG_DIR: '/cfg' }, '/h')).toEqual({
+      configDir: '/cfg',
+      credentialsFile: '/cfg/.credentials.json',
+      globalConfigFile: '/cfg/.claude.json',
+    });
+  });
+});
+
+describe('patchOauthAccount', () => {
+  it('altera só oauthAccount, preserva o resto, a permissão e faz backup', async () => {
+    await login('a', 'org1', { projects: { '/x': { allowedTools: [] } }, numStartups: 7 });
+    const before = await fs.readFile(paths.globalConfigFile, 'utf8');
+
+    await patchOauthAccount(paths, account('b', 'org2'));
+
+    const after = JSON.parse(await fs.readFile(paths.globalConfigFile, 'utf8'));
+    expect(after.projects).toEqual({ '/x': { allowedTools: [] } });
+    expect(after.numStartups).toBe(7);
+    expect(after.oauthAccount.emailAddress).toBe('b@example.com');
+    expect((await fs.stat(paths.globalConfigFile)).mode & 0o777).toBe(0o644);
+    expect(await fs.readFile(paths.globalConfigFile + BACKUP_SUFFIX, 'utf8')).toBe(before);
+  });
+
+  it('recusa JSON inválido sem alterar o arquivo', async () => {
+    await fs.writeFile(paths.globalConfigFile, '{ quebrado');
+    await expect(patchOauthAccount(paths, account('b', 'org2'))).rejects.toThrow();
+    expect(await fs.readFile(paths.globalConfigFile, 'utf8')).toBe('{ quebrado');
+  });
+
+  it('remove a chave quando recebe undefined', async () => {
+    await login('a', 'org1');
+    await patchOauthAccount(paths, undefined);
+    expect(await readOauthAccount(paths)).toBeUndefined();
+  });
+});
+
+describe('Switcher', () => {
+  it('troca de conta e volta', async () => {
+    const vault = new Vault(memorySecrets(), memoryState());
+    const switcher = new Switcher(paths, vault);
+
+    await login('a', 'org1');
+    const a = await switcher.saveActive('Gabriel');
+    await login('b', 'org2');
+    const b = await switcher.saveActive('Colega');
+
+    await switcher.switchTo(a!.id);
+    expect((await readCredentials(paths))!.claudeAiOauth.accessToken).toBe('access-a');
+    expect((await readOauthAccount(paths))!.emailAddress).toBe('a@example.com');
+    expect((await fs.stat(paths.credentialsFile)).mode & 0o777).toBe(0o600);
+
+    await switcher.switchTo(b!.id);
+    expect((await readCredentials(paths))!.claudeAiOauth.accessToken).toBe('access-b');
+    expect(await switcher.activeId()).toBe(b!.id);
+    expect(vault.list().map((m) => m.label)).toEqual(['Colega', 'Gabriel']);
+  });
+
+  it('guarda o token renovado da conta ativa antes de sair dela', async () => {
+    const vault = new Vault(memorySecrets(), memoryState());
+    const switcher = new Switcher(paths, vault);
+
+    await login('a', 'org1');
+    const a = await switcher.saveActive();
+    await login('b', 'org2');
+    const b = await switcher.saveActive();
+    await switcher.switchTo(a!.id);
+
+    // Claude Code renova o token da conta A enquanto ela está ativa.
+    const rotated = creds('a', 'org1');
+    rotated.claudeAiOauth.refreshToken = 'refresh-a-rotated';
+    await fs.writeFile(paths.credentialsFile, JSON.stringify(rotated));
+
+    await switcher.switchTo(b!.id);
+    await switcher.switchTo(a!.id);
+    expect((await readCredentials(paths))!.claudeAiOauth.refreshToken).toBe('refresh-a-rotated');
+  });
+
+  it('recusa salvar quando credenciais e perfil são de organizações diferentes', async () => {
+    const vault = new Vault(memorySecrets(), memoryState());
+    const switcher = new Switcher(paths, vault);
+    await login('a', 'org1');
+    await fs.writeFile(paths.credentialsFile, JSON.stringify(creds('b', 'org2')));
+    await expect(switcher.saveActive()).rejects.toThrow(InconsistentLoginError);
+    expect(vault.list()).toEqual([]);
+  });
+
+  it('sessão antiga grava token de outra organização: guarda no dono e avisa', async () => {
+    const vault = new Vault(memorySecrets(), memoryState());
+    const switcher = new Switcher(paths, vault);
+    await login('a', 'org1');
+    const a = await switcher.saveActive();
+    await login('b', 'org2');
+    const b = await switcher.saveActive();
+    await switcher.switchTo(a!.id);
+
+    // Sessão antiga da conta B renova o token depois da troca para A.
+    const staleB = creds('b', 'org2');
+    staleB.claudeAiOauth.refreshToken = 'refresh-b-rotated';
+    await fs.writeFile(paths.credentialsFile, JSON.stringify(staleB));
+
+    const state = await switcher.state();
+    expect(state.kind).toBe('mismatch');
+    if (state.kind !== 'mismatch') return;
+    expect(state.expected?.id).toBe(a!.id);
+    expect(state.tokenOwner?.id).toBe(b!.id);
+    expect((await vault.load(b!.id))!.credentials.claudeAiOauth.refreshToken).toBe('refresh-b-rotated');
+    expect((await vault.load(a!.id))!.credentials.claudeAiOauth.refreshToken).toBe('refresh-a');
+
+    // Reparar = trocar de novo para a conta esperada.
+    await switcher.switchTo(a!.id);
+    expect((await switcher.state()).kind).toBe('ok');
+    expect((await readCredentials(paths))!.claudeAiOauth.accessToken).toBe('access-a');
+  });
+
+  it('mesma organização: usa a API de perfil para achar o dono dos tokens', async () => {
+    const owners: Record<string, TokenOwner> = {
+      'access-a': { accountUuid: 'uuid-a', organizationUuid: 'org1' },
+      'access-b': { accountUuid: 'uuid-b', organizationUuid: 'org1' },
+    };
+    const vault = new Vault(memorySecrets(), memoryState());
+    const switcher = new Switcher(paths, vault, { identify: async (c) => owners[c.claudeAiOauth.accessToken] });
+    await login('a', 'org1');
+    const a = await switcher.saveActive();
+    await login('b', 'org1');
+    const b = await switcher.saveActive();
+    await switcher.switchTo(a!.id);
+
+    await fs.writeFile(paths.credentialsFile, JSON.stringify(creds('b', 'org1')));
+    const state = await switcher.state();
+    expect(state.kind).toBe('mismatch');
+    if (state.kind === 'mismatch') expect(state.tokenOwner?.id).toBe(b!.id);
+  });
+
+  it('token renovado da própria conta continua ok (API confirma ou está offline)', async () => {
+    const vault = new Vault(memorySecrets(), memoryState());
+    const switcher = new Switcher(paths, vault, { identify: async () => undefined });
+    await login('a', 'org1');
+    const a = await switcher.saveActive();
+    const rotated = creds('a2', 'org1');
+    await fs.writeFile(paths.credentialsFile, JSON.stringify(rotated));
+    const state = await switcher.state();
+    expect(state.kind).toBe('ok');
+    expect((await vault.load(a!.id))!.credentials.claudeAiOauth.accessToken).toBe('access-a2');
+  });
+
+  it('restaura as credenciais se não conseguir gravar o perfil', async () => {
+    const vault = new Vault(memorySecrets(), memoryState());
+    const switcher = new Switcher(paths, vault);
+    await login('b', 'org2');
+    const b = await switcher.saveActive();
+    await login('a', 'org1');
+    await fs.writeFile(paths.globalConfigFile, '{ quebrado');
+
+    await expect(switcher.switchTo(b!.id)).rejects.toThrow();
+    expect((await readCredentials(paths))!.claudeAiOauth.accessToken).toBe('access-a');
+  });
+
+  it('remove conta do índice e do cofre', async () => {
+    const secrets = memorySecrets();
+    const vault = new Vault(secrets, memoryState());
+    const switcher = new Switcher(paths, vault);
+    await login('a', 'org1');
+    const a = await switcher.saveActive();
+    await vault.remove(a!.id);
+    expect(vault.list()).toEqual([]);
+    expect(secrets.data.size).toBe(0);
+  });
+});
+
+describe('detecção de processos', () => {
+  it('acha o binário nativo e a instalação via npm, ignorando o próprio processo', async () => {
+    const proc = path.join(home, 'proc');
+    const add = async (pid: number, args: string[]) => {
+      await fs.mkdir(path.join(proc, String(pid)), { recursive: true });
+      await fs.writeFile(path.join(proc, String(pid), 'cmdline'), args.join('\0') + '\0');
+    };
+    await add(10, ['/ext/resources/native-binary/claude', '--output-format', 'stream-json']);
+    await add(11, ['/usr/bin/node', '/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js']);
+    await add(12, ['/usr/bin/bash']);
+    await add(13, ['claude']);
+    await fs.mkdir(path.join(proc, 'self'));
+
+    const found = await fromProc(proc, 13);
+    expect(found.map((p) => p.pid)).toEqual([10, 11]);
+  });
+});
+
+describe('Vault: PIN e validade', () => {
+  it('PIN trava a conta, sobrevive a atualizações de token e some ao remover', async () => {
+    const secrets = memorySecrets();
+    const vault = new Vault(secrets, memoryState());
+    const switcher = new Switcher(paths, vault);
+    await login('a', 'org1');
+    const a = await switcher.saveActive();
+
+    expect(await vault.checkPin(a!.id, 'qualquer')).toBe(true);
+    await vault.setPin(a!.id, '1234');
+    expect(vault.find(a!.id)!.locked).toBe(true);
+    expect(await vault.checkPin(a!.id, '1234')).toBe(true);
+    expect(await vault.checkPin(a!.id, '0000')).toBe(false);
+    expect([...secrets.data.values()].some((v) => v.includes('1234'))).toBe(false);
+
+    await fs.writeFile(paths.credentialsFile, JSON.stringify(creds('a2', 'org1')));
+    await switcher.state();
+    expect(vault.find(a!.id)!.locked).toBe(true);
+
+    await vault.setPin(a!.id, undefined);
+    expect(vault.find(a!.id)!.locked).toBe(false);
+    await vault.setPin(a!.id, '1234');
+    await vault.remove(a!.id);
+    expect(secrets.data.size).toBe(0);
+  });
+
+  it('guarda a validade do refresh token e classifica', async () => {
+    const vault = new Vault(memorySecrets(), memoryState());
+    const c = creds('a', 'org1');
+    c.claudeAiOauth.refreshTokenExpiresAt = 1_000_000;
+    const meta = await vault.save({ credentials: c, oauthAccount: account('a', 'org1') });
+    expect(meta.refreshTokenExpiresAt).toBe(1_000_000);
+
+    const at = (ms?: number): AccountMeta => ({ ...meta, refreshTokenExpiresAt: ms });
+    expect(tokenHealth(at(undefined), 0)).toBe('unknown');
+    expect(tokenHealth(at(100), 100)).toBe('expired');
+    expect(tokenHealth(at(100 + EXPIRING_WINDOW_MS), 100)).toBe('expiring');
+    expect(tokenHealth(at(101 + EXPIRING_WINDOW_MS), 100)).toBe('ok');
+  });
+});
+
+describe('detecção de processos: macOS e Windows', () => {
+  it('ps: binário nativo (inclusive em caminho com espaço) e npm', () => {
+    const out = [
+      '  101 /Users/g/.vscode/extensions/anthropic.claude-code-2.1.0-darwin-arm64/resources/native-binary/claude --output-format stream-json',
+      '  102 /Users/g/Library/Application Support/Code/native-binary/claude --verbose',
+      '  103 node /opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/cli.js',
+      '  104 vim notes/claude.md',
+      '  105 /bin/zsh -l',
+      '  106 claude',
+    ].join('\n');
+    expect(parsePs(out, 106).map((p) => p.pid)).toEqual([101, 102, 103]);
+  });
+
+  it('tasklist: só claude.exe', () => {
+    const out = '"claude.exe","4242","Console","1","120.000 K"\r\n"Code.exe","10","Console","1","1 K"\r\n"claude.exe","7","Console","1","1 K"';
+    expect(parseTasklist(out, 7).map((p) => p.pid)).toEqual([4242]);
+  });
+});
+
+describe('Keychain (macOS)', () => {
+  function fakeSecurity() {
+    const items = new Map<string, string>();
+    const calls: { args: string[]; stdin?: string }[] = [];
+    const run: CommandRunner = async (cmd, args, stdin) => {
+      expect(cmd).toBe('security');
+      calls.push({ args, stdin });
+      if (args[0] === 'find-generic-password') {
+        const v = items.get(args[args.indexOf('-s') + 1]);
+        return v === undefined ? { code: 44, stdout: '', stderr: 'not found' } : { code: 0, stdout: v + '\n', stderr: '' };
+      }
+      if (args[0] === '-i') {
+        const m = /-s "([^"]+)" -X "([0-9a-f]+)"/.exec(stdin!)!;
+        items.set(m[1], Buffer.from(m[2], 'hex').toString('utf8'));
+        return { code: 0, stdout: '', stderr: '' };
+      }
+      if (args[0] === 'delete-generic-password') {
+        const had = items.delete(args[args.indexOf('-s') + 1]);
+        return { code: had ? 0 : 44, stdout: '', stderr: '' };
+      }
+      return { code: 1, stdout: '', stderr: 'unexpected' };
+    };
+    return { items, calls, run };
+  }
+
+  it('lê, grava via stdin em hex (sem segredo no argv) e apaga', async () => {
+    const sec = fakeSecurity();
+    const store = new KeychainCredentialStore('Claude Code-credentials', 'gabriel', sec.run);
+    expect(await store.read()).toBeUndefined();
+
+    await store.write(creds('a', 'org1'));
+    expect(sec.calls.every((c) => !c.args.join(' ').includes('access-a'))).toBe(true);
+    expect(sec.calls.at(-1)!.stdin).toContain('-a "gabriel"');
+    expect((await store.read())!.claudeAiOauth.accessToken).toBe('access-a');
+
+    await store.clear();
+    await store.clear();
+    expect(await store.read()).toBeUndefined();
+  });
+
+  it('nome do serviço segue o Claude Code, com hash quando há CLAUDE_CONFIG_DIR', () => {
+    expect(keychainServiceName(resolveClaudePaths({}, '/Users/g'), {})).toBe('Claude Code-credentials');
+    const custom = keychainServiceName(resolveClaudePaths({ CLAUDE_CONFIG_DIR: '/cfg' }, '/Users/g'), { CLAUDE_CONFIG_DIR: '/cfg' });
+    expect(custom).toMatch(/^Claude Code-credentials-[0-9a-f]{8}$/);
+  });
+
+  it('fallback: Keychain primeiro, arquivo se não houver item', async () => {
+    const sec = fakeSecurity();
+    const store = new FallbackCredentialStore(new KeychainCredentialStore('svc', 'g', sec.run), new FileCredentialStore(paths));
+    await login('file', 'org1');
+    expect((await store.read())!.claudeAiOauth.accessToken).toBe('access-file');
+    await store.write(creds('kc', 'org1'));
+    expect((await store.read())!.claudeAiOauth.accessToken).toBe('access-kc');
+  });
+
+  it('troca de conta funciona com o Keychain', async () => {
+    const sec = fakeSecurity();
+    const kc = new KeychainCredentialStore('svc', 'g', sec.run);
+    const vault = new Vault(memorySecrets(), memoryState());
+    const switcher = new Switcher(paths, vault, { credentials: kc });
+
+    await login('a', 'org1');
+    await kc.write(creds('a', 'org1'));
+    await fs.rm(paths.credentialsFile);
+    const a = await switcher.saveActive();
+    await patchOauthAccount(paths, account('b', 'org2'));
+    await kc.write(creds('b', 'org2'));
+    const b = await switcher.saveActive();
+
+    await switcher.switchTo(a!.id);
+    expect((await kc.read())!.claudeAiOauth.accessToken).toBe('access-a');
+    await switcher.switchTo(b!.id);
+    expect((await kc.read())!.claudeAiOauth.accessToken).toBe('access-b');
+  });
+
+  it('createCredentialStore escolhe por plataforma', () => {
+    expect(createCredentialStore(paths, 'linux')).toBeInstanceOf(FileCredentialStore);
+    expect(createCredentialStore(paths, 'win32')).toBeInstanceOf(FileCredentialStore);
+    expect(createCredentialStore(paths, 'darwin')).toBeInstanceOf(FallbackCredentialStore);
+  });
+});
+
+describe('uso (limites 5h e semanal)', () => {
+  const body = {
+    five_hour: { utilization: 26, resets_at: '2026-09-25T19:10:00.29+00:00', locked_reason: null },
+    seven_day: { utilization: 13.5, resets_at: '2026-09-29T05:00:00+00:00' },
+    seven_day_opus: null,
+    seven_day_sonnet: { utilization: 2, resets_at: null },
+    nimbus_quill: { utilization: 0 },
+  };
+
+  it('interpreta a resposta da API', () => {
+    const snap = parseUsage(body, 123)!;
+    expect(snap.fetchedAt).toBe(123);
+    expect(snap.windows.fiveHour).toEqual({ utilization: 26, resetsAt: Date.parse('2026-09-25T19:10:00.29Z'), lockedReason: undefined });
+    expect(snap.windows.sevenDay!.utilization).toBe(13.5);
+    expect(snap.windows.sevenDayOpus).toBeUndefined();
+    expect(snap.windows.sevenDaySonnet!.resetsAt).toBeUndefined();
+    expect(parseUsage({ foo: 1 })).toBeUndefined();
+    expect(hasReset(snap.windows.fiveHour!, Date.parse('2026-09-25T19:10:01Z'))).toBe(true);
+  });
+
+  async function setup(fetchUsage: FetchUsage, readClaudeCache?: () => Promise<ClaudeUsageCache | undefined>) {
+    const vault = new Vault(memorySecrets(), memoryState());
+    const cache = new UsageCache(memoryState());
+    const switcher = new Switcher(paths, vault);
+    let now = 1_000_000;
+    const service = new UsageService(vault, cache, fetchUsage, { readClaudeCache, now: () => now });
+    return { vault, cache, switcher, service, tick: (ms: number) => (now += ms), now: () => now };
+  }
+
+  it('busca ativa e parada, respeita intervalos e ignora token vencido', async () => {
+    const calls: string[] = [];
+    const s = await setup(async (token) => {
+      calls.push(token);
+      return parseUsage(body, s.now());
+    });
+    const expired = (tag: string) => {
+      const c = creds(tag, 'org-' + tag);
+      c.claudeAiOauth.expiresAt = 0;
+      return c;
+    };
+    await login('b', 'org-b');
+    const b = await s.switcher.saveActive();
+    await login('a', 'org-a');
+    const a = await s.switcher.saveActive();
+    // Conta C parada com access token vencido: não consulta.
+    await s.vault.save({ credentials: expired('c'), oauthAccount: account('c', 'org-c') });
+
+    const state = await s.switcher.state();
+    expect(await s.service.refresh(state)).toBe(true);
+    expect(calls.sort()).toEqual(['access-a', 'access-b']);
+    expect(s.cache.get(a!.id)!.windows.fiveHour!.utilization).toBe(26);
+
+    calls.length = 0;
+    s.tick(30_000);
+    expect(await s.service.refresh(state)).toBe(false);
+    s.tick(31_000);
+    await s.service.refresh(state);
+    expect(calls).toEqual(['access-a']);
+    expect(s.cache.get(b!.id)).toBeDefined();
+
+    await s.vault.remove(b!.id);
+    await s.service.refresh(state, true);
+    expect(s.cache.get(b!.id)).toBeUndefined();
+  });
+
+  it('sem rede, usa o cache do Claude Code para a conta ativa', async () => {
+    const s = await setup(
+      async () => undefined,
+      async () => ({ accountUuid: 'uuid-a', fetchedAt: 999, utilization: body }),
+    );
+    await login('a', 'org1');
+    const a = await s.switcher.saveActive();
+    expect(await s.service.refresh(await s.switcher.state())).toBe(true);
+    expect(s.cache.get(a!.id)).toMatchObject({ fetchedAt: 999, windows: { sevenDay: { utilization: 13.5 } } });
+  });
+
+  it('lê cachedUsageUtilization de ~/.claude.json', async () => {
+    await login('a', 'org1', { cachedUsageUtilization: { fetchedAtMs: 5, accountUuid: 'uuid-a', utilization: body } });
+    expect(await readClaudeUsageCache(paths)).toEqual({ accountUuid: 'uuid-a', fetchedAt: 5, utilization: body });
+  });
+});
+
+describe('renovação de token', () => {
+  const DAY = 24 * 60 * 60 * 1000;
+
+  function fakeFetch(status: number, body: unknown, seen?: { url?: string; init?: RequestInit }) {
+    return (async (url: string, init?: RequestInit) => {
+      if (seen) Object.assign(seen, { url, init });
+      return new Response(JSON.stringify(body), { status });
+    }) as unknown as typeof fetch;
+  }
+
+  it('manda o pedido como o Claude Code e monta as credenciais novas', async () => {
+    const seen: { url?: string; init?: RequestInit } = {};
+    const refresh = createTokenRefresher(
+      fakeFetch(200, { access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 3600, refresh_token_expires_in: 30 * 86400, scope: 'user:inference user:profile' }, seen),
+      () => 1000,
+    );
+    const c = creds('a', 'org1');
+    c.claudeAiOauth.scopes = ['user:inference', 'user:profile'];
+    const res = await refresh(c);
+
+    expect(seen.url).toBe('https://platform.claude.com/v1/oauth/token');
+    expect(JSON.parse(seen.init!.body as string)).toEqual({
+      grant_type: 'refresh_token',
+      refresh_token: 'refresh-a',
+      client_id: '9d1c250a-e61b-44d9-88ed-5944d1962f5e',
+      scope: 'user:inference user:profile',
+    });
+    expect(res.kind).toBe('ok');
+    if (res.kind !== 'ok') return;
+    expect(res.credentials.organizationUuid).toBe('org1');
+    expect(res.credentials.claudeAiOauth).toMatchObject({
+      accessToken: 'new-access',
+      refreshToken: 'new-refresh',
+      expiresAt: 1000 + 3600_000,
+      refreshTokenExpiresAt: 1000 + 30 * DAY,
+      subscriptionType: 'max',
+    });
+  });
+
+  it('invalid_grant condena; outros erros não', async () => {
+    expect((await createTokenRefresher(fakeFetch(400, { error: 'invalid_grant' }))(creds('a', 'o'))).kind).toBe('invalid');
+    expect((await createTokenRefresher(fakeFetch(400, { error: 'invalid_scope' }))(creds('a', 'o'))).kind).toBe('error');
+    expect((await createTokenRefresher(fakeFetch(503, {}))(creds('a', 'o'))).kind).toBe('error');
+    const offline = (async () => {
+      throw new Error('offline');
+    }) as unknown as typeof fetch;
+    expect(await createTokenRefresher(offline)(creds('a', 'o'))).toEqual({ kind: 'error', message: 'offline' });
+  });
+
+  async function keepAliveSetup(refresh: RefreshTokens) {
+    const vault = new Vault(memorySecrets(), memoryState());
+    const switcher = new Switcher(paths, vault);
+    let now = 100 * DAY;
+    const keepAlive = new KeepAlive(switcher, vault, refresh, { now: () => now });
+    const withExpiry = (tag: string, org: string, expiresAt: number) => {
+      const c = creds(tag, org);
+      c.claudeAiOauth.refreshTokenExpiresAt = expiresAt;
+      return c;
+    };
+    return { vault, switcher, keepAlive, withExpiry, now: () => now, tick: (ms: number) => (now += ms) };
+  }
+
+  it('renova só contas paradas perto de expirar e nunca a ativa', async () => {
+    const calls: string[] = [];
+    const s = await keepAliveSetup(async (c) => {
+      calls.push(c.claudeAiOauth.refreshToken);
+      return {
+        kind: 'ok',
+        credentials: { ...c, claudeAiOauth: { ...c.claudeAiOauth, refreshToken: c.claudeAiOauth.refreshToken + '-new', refreshTokenExpiresAt: s.now() + 30 * DAY } },
+      };
+    });
+    const soon = s.now() + 3 * DAY;
+    const later = s.now() + 20 * DAY;
+    const b = await s.vault.save({ credentials: s.withExpiry('b', 'org-b', soon), oauthAccount: account('b', 'org-b') });
+    await s.vault.save({ credentials: s.withExpiry('c', 'org-c', later), oauthAccount: account('c', 'org-c') });
+    // Conta A ativa, também perto de expirar: é do Claude Code.
+    await login('a', 'org-a');
+    await s.vault.save({ credentials: s.withExpiry('a', 'org-a', soon), oauthAccount: account('a', 'org-a') });
+    await fs.writeFile(paths.credentialsFile, JSON.stringify(s.withExpiry('a', 'org-a', soon)));
+
+    const outcomes = await s.keepAlive.run();
+    expect(calls).toEqual(['refresh-b']);
+    expect(outcomes.map((o) => [o.meta.id, o.outcome])).toEqual([[b.id, 'renewed']]);
+    const saved = await s.vault.load(b.id);
+    expect(saved!.credentials.claudeAiOauth.refreshToken).toBe('refresh-b-new');
+    expect(saved!.oauthAccount.emailAddress).toBe('b@example.com');
+    expect(s.vault.find(b.id)!.renewedAt).toBe(s.now());
+
+    // Já renovada: não repete.
+    expect(await s.keepAlive.run()).toEqual([]);
+    expect(calls).toEqual(['refresh-b']);
+  });
+
+  it('refresh recusado marca a conta como precisando de login; login novo limpa', async () => {
+    const s = await keepAliveSetup(async () => ({ kind: 'invalid', status: 400 }));
+    const b = await s.vault.save({ credentials: s.withExpiry('b', 'org-b', s.now() + DAY), oauthAccount: account('b', 'org-b') });
+    const [o] = await s.keepAlive.run();
+    expect(o.outcome).toBe('needsLogin');
+    expect(s.vault.find(b.id)!.needsLogin).toBe(true);
+    expect(tokenHealth(s.vault.find(b.id)!)).toBe('expired');
+    expect(await s.keepAlive.run()).toEqual([]);
+
+    await s.vault.save({ credentials: s.withExpiry('b2', 'org-b', s.now() + 30 * DAY), oauthAccount: account('b', 'org-b') });
+    expect(s.vault.find(b.id)!.needsLogin).toBeUndefined();
+  });
+
+  it('erro de rede não marca nada e tenta de novo na próxima', async () => {
+    let fail = true;
+    const s = await keepAliveSetup(async (c) => (fail ? { kind: 'error', message: 'offline' } : { kind: 'ok', credentials: c }));
+    const b = await s.vault.save({ credentials: s.withExpiry('b', 'org-b', s.now() + DAY), oauthAccount: account('b', 'org-b') });
+    expect((await s.keepAlive.run())[0].outcome).toBe('error');
+    expect(s.vault.find(b.id)!.needsLogin).toBeUndefined();
+    fail = false;
+    expect((await s.keepAlive.run())[0].outcome).toBe('renewed');
+  });
+
+  it('trava de arquivo: segunda janela pula, trava velha é descartada', async () => {
+    const lock = path.join(home, 'lock', 'keepalive.lock');
+    let inner: unknown = 'not-run';
+    const outer = await withFileLock(lock, async () => {
+      inner = await withFileLock(lock, async () => 'ran');
+      return 'outer';
+    });
+    expect(outer).toBe('outer');
+    expect(inner).toBeUndefined();
+
+    await fs.writeFile(lock, 'morto');
+    const old = new Date(Date.now() - 10 * 60 * 1000);
+    await fs.utimes(lock, old, old);
+    expect(await withFileLock(lock, async () => 'ran')).toBe('ran');
+    await expect(fs.stat(lock)).rejects.toThrow();
+  });
+});

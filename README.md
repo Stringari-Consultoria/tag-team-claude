@@ -69,9 +69,10 @@ npm test          # unit tests (vitest)
 npm run package   # typecheck + tests + .vsix
 ```
 
-Releases are published by GitHub Actions when a version tag is pushed:
+Releases are published by GitHub Actions on every push to `main` whose `package.json` version is not on the Marketplace yet:
 
 ```sh
-npm version patch          # bumps package.json and creates tag vX.Y.Z
-git push --follow-tags     # CI tests, publishes to the Marketplace, attaches the .vsix to a GitHub Release
+npm version patch --no-git-tag-version   # bump version
+git commit -am "Release 0.6.1" && git push
+# CI tests, publishes to the Marketplace, tags vX.Y.Z and attaches the .vsix to a GitHub Release
 ```

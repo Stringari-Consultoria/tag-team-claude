@@ -1,46 +1,65 @@
 name: Release
 
-# Publica no Marketplace quando uma tag vX.Y.Z é enviada:
-#   npm version patch && git push --follow-tags
+# A cada push na main: se a versão do package.json ainda não foi publicada,
+# testa, publica no Marketplace, cria a tag vX.Y.Z e uma Release com o .vsix.
+# Para lançar: suba "version" no package.json (npm version patch --no-git-tag-version) e dê push.
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  EXTENSION_ID: StringariConsultoriaemTecnologia.tag-team-claude
+
 jobs:
-  publish:
+  release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: npm
       - run: npm ci
-
-      - name: Tag confere com package.json
-        run: |
-          expected="v$(node -p "require('./package.json').version")"
-          if [ "$expected" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME não bate com a versão do package.json ($expected)"
-            exit 1
-          fi
-
       - run: npm run typecheck
       - run: npm test
 
+      - name: Versão já publicada?
+        id: check
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          published="$(npx vsce show "$EXTENSION_ID" --json 2>/dev/null | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{console.log(JSON.parse(s).versions.map(v=>v.version).join(" "))}catch{console.log("")}})')"
+          if echo " $published " | grep -q " $version "; then echo "on_marketplace=true" >> "$GITHUB_OUTPUT"; else echo "on_marketplace=false" >> "$GITHUB_OUTPUT"; fi
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then echo "tagged=true" >> "$GITHUB_OUTPUT"; else echo "tagged=false" >> "$GITHUB_OUTPUT"; fi
+          echo "Versão $version | Marketplace: ${published:-nenhuma}"
+
       # O repositório é privado: sem campo "repository" de propósito.
       - name: Empacotar
-        run: npx vsce package --no-dependencies --allow-missing-repository -o "tag-team-claude-${GITHUB_REF_NAME}.vsix"
+        if: steps.check.outputs.on_marketplace == 'false' || steps.check.outputs.tagged == 'false'
+        run: npx vsce package --no-dependencies --allow-missing-repository -o "tag-team-claude-${{ steps.check.outputs.version }}.vsix"
 
       - name: Publicar no Marketplace
-        run: npx vsce publish --packagePath "tag-team-claude-${GITHUB_REF_NAME}.vsix" --allow-missing-repository
+        if: steps.check.outputs.on_marketplace == 'false'
+        run: npx vsce publish --packagePath "tag-team-claude-${{ steps.check.outputs.version }}.vsix" --allow-missing-repository
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
 
-      - name: Release no GitHub com o .vsix
-        run: gh release create "$GITHUB_REF_NAME" "tag-team-claude-${GITHUB_REF_NAME}.vsix" --title "$GITHUB_REF_NAME" --generate-notes
+      - name: Tag e Release no GitHub
+        if: steps.check.outputs.tagged == 'false'
+        run: gh release create "v${{ steps.check.outputs.version }}" "tag-team-claude-${{ steps.check.outputs.version }}.vsix" --target "$GITHUB_SHA" --title "v${{ steps.check.outputs.version }}" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
+
+      - name: Nada a fazer
+        if: steps.check.outputs.on_marketplace == 'true' && steps.check.outputs.tagged == 'true'
+        run: echo "v${{ steps.check.outputs.version }} já publicada e com tag. Suba a versão no package.json para lançar outra."

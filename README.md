@@ -68,3 +68,10 @@ npm install
 npm test          # unit tests (vitest)
 npm run package   # typecheck + tests + .vsix
 ```
+
+Releases are published by GitHub Actions when a version tag is pushed:
+
+```sh
+npm version patch          # bumps package.json and creates tag vX.Y.Z
+git push --follow-tags     # CI tests, publishes to the Marketplace, attaches the .vsix to a GitHub Release
+```

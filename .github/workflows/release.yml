@@ -1,0 +1,46 @@
+name: Release
+
+# Publica no Marketplace quando uma tag vX.Y.Z é enviada:
+#   npm version patch && git push --follow-tags
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+
+      - name: Tag confere com package.json
+        run: |
+          expected="v$(node -p "require('./package.json').version")"
+          if [ "$expected" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME não bate com a versão do package.json ($expected)"
+            exit 1
+          fi
+
+      - run: npm run typecheck
+      - run: npm test
+
+      # O repositório é privado: sem campo "repository" de propósito.
+      - name: Empacotar
+        run: npx vsce package --no-dependencies --allow-missing-repository -o "tag-team-claude-${GITHUB_REF_NAME}.vsix"
+
+      - name: Publicar no Marketplace
+        run: npx vsce publish --packagePath "tag-team-claude-${GITHUB_REF_NAME}.vsix" --allow-missing-repository
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+
+      - name: Release no GitHub com o .vsix
+        run: gh release create "$GITHUB_REF_NAME" "tag-team-claude-${GITHUB_REF_NAME}.vsix" --title "$GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

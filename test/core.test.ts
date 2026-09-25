@@ -8,6 +8,7 @@ import { UsageService } from '../src/core/usageService';
 import { createTokenRefresher, type RefreshTokens } from '../src/core/tokenRefresh';
 import { KeepAlive } from '../src/core/keepAlive';
 import { withFileLock } from '../src/core/fileLock';
+import { buildViewModel, hueOf, initialsOf, usageLevel } from '../src/ui/viewModel';
 import { resolveClaudePaths, type ClaudePaths } from '../src/core/paths';
 import { fromProc, parsePs, parseTasklist } from '../src/core/processGuard';
 import { createCredentialStore, FallbackCredentialStore, FileCredentialStore, KeychainCredentialStore, keychainServiceName, type CommandRunner } from '../src/core/credentialStore';
@@ -611,5 +612,54 @@ describe('renovação de token', () => {
     await fs.utimes(lock, old, old);
     expect(await withFileLock(lock, async () => 'ran')).toBe('ran');
     await expect(fs.stat(lock)).rejects.toThrow();
+  });
+});
+
+describe('view model do painel', () => {
+  it('iniciais e cor estáveis', () => {
+    expect(initialsOf('Claude05')).toBe('C05');
+    expect(initialsOf('Maria Souza')).toBe('MS');
+    expect(initialsOf('gabriel')).toBe('GA');
+    expect(hueOf('x:1')).toBe(hueOf('x:1'));
+    expect(usageLevel(69)).toBe('ok');
+    expect(usageLevel(70)).toBe('warn');
+    expect(usageLevel(90)).toBe('danger');
+  });
+
+  it('separa a ativa, marca janela resetada e uso desatualizado', async () => {
+    const vault = new Vault(memorySecrets(), memoryState());
+    const cache = new UsageCache(memoryState());
+    const switcher = new Switcher(paths, vault);
+    await login('b', 'org-b');
+    const b = await switcher.saveActive('Colega');
+    await login('a', 'org-a');
+    const a = await switcher.saveActive('Gabriel');
+    const now = Date.parse('2026-09-25T18:00:00Z');
+    await cache.set(a!.id, { fetchedAt: now - 1000, windows: { fiveHour: { utilization: 91.4, resetsAt: now + 3600_000 } } });
+    await cache.set(b!.id, { fetchedAt: now - 5 * 3600_000, windows: { fiveHour: { utilization: 50, resetsAt: now - 1 }, sevenDay: { utilization: 20 } } });
+
+    const vm = buildViewModel(await switcher.state(), vault.list(), cache, true, now);
+    expect(vm.active!.label).toBe('Gabriel');
+    expect(vm.active!.usage[0]).toMatchObject({ key: 'fiveHour', pct: 91, level: 'danger', reset: false });
+    expect(vm.others.map((o) => o.label)).toEqual(['Colega']);
+    expect(vm.others[0].usageStale).toBe(true);
+    expect(vm.others[0].usage[0]).toMatchObject({ reset: true, pct: 0 });
+
+    const hidden = buildViewModel(await switcher.state(), vault.list(), cache, false, now);
+    expect(hidden.active!.usage).toEqual([]);
+  });
+
+  it('conta não salva vira card ativo; login trocado vira aviso', async () => {
+    const vault = new Vault(memorySecrets(), memoryState());
+    const cache = new UsageCache(memoryState());
+    const switcher = new Switcher(paths, vault);
+    await login('a', 'org-a');
+    const vm = buildViewModel(await switcher.state(), vault.list(), cache, true);
+    expect(vm.active).toMatchObject({ unsaved: true, email: 'a@example.com' });
+
+    await switcher.saveActive('A');
+    await fs.writeFile(paths.credentialsFile, JSON.stringify(creds('x', 'org-x')));
+    const mm = buildViewModel(await switcher.state(), vault.list(), cache, true);
+    expect(mm.banner).toEqual({ kind: 'mismatch', expected: 'A', tokenOwner: undefined });
   });
 });

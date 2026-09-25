@@ -29,26 +29,10 @@ export function accountLabel(meta: AccountMeta, activeId: string | undefined): s
   return `${icon} ${meta.label}${meta.locked ? ' $(lock)' : ''}`;
 }
 
-const BAR_CELLS = 10;
-
-/** Barra de texto para caber na descrição de um item de árvore. */
-export function usageBar(pct: number): string {
-  const filled = Math.max(0, Math.min(BAR_CELLS, Math.round(pct / (100 / BAR_CELLS))));
-  return '▰'.repeat(filled) + '▱'.repeat(BAR_CELLS - filled);
-}
-
 /** "16:10" se for nas próximas 24h, senão "seg 02:00". Datas passadas usam o mesmo formato. */
 export function formatReset(ms: number, now = Date.now()): string {
   const time = new Date(ms).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
   if (Math.abs(ms - now) < DAY_MS) return `às ${time}`;
   const day = new Date(ms).toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '');
   return `${day} ${time}`;
-}
-
-export function formatAge(ms: number, now = Date.now()): string {
-  const min = Math.round((now - ms) / 60000);
-  if (min < 1) return 'agora';
-  if (min < 60) return `há ${min} min`;
-  const h = Math.round(min / 60);
-  return h < 48 ? `há ${h} h` : `há ${Math.round(h / 24)} dias`;
 }

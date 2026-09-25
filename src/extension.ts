@@ -11,7 +11,8 @@ import { createTokenRefresher } from './core/tokenRefresh';
 import { createUsageFetcher, UsageCache } from './core/usage';
 import { UsageService } from './core/usageService';
 import { accountId, tokenHealth, Vault } from './core/vault';
-import { AccountsTreeProvider } from './ui/accountsView';
+import { SidebarViewProvider, type SidebarMessage } from './ui/sidebarView';
+import { buildViewModel } from './ui/viewModel';
 import { registerCommands, type CommandContext } from './ui/commands';
 import { healthText } from './ui/format';
 import { AccountStatusBar } from './ui/statusBar';
@@ -42,7 +43,7 @@ export function activate(context: vscode.ExtensionContext): void {
   });
   const output = vscode.window.createOutputChannel('Tag Team', { log: true });
   const statusBar = new AccountStatusBar();
-  const tree = new AccountsTreeProvider(vault, usageCache);
+  const sidebar = new SidebarViewProvider(context.extensionUri, (m) => onSidebarMessage(m));
   let lastState: ActiveState | undefined;
   let lastWarned: string | undefined;
   const warnedExpiry = new Set<string>();
@@ -54,7 +55,27 @@ export function activate(context: vscode.ExtensionContext): void {
     const activeId = lastState.kind === 'ok' ? lastState.meta.id : undefined;
     const showInStatus = usageEnabled() && config().get<boolean>('statusBar.showUsage', true);
     statusBar.render(lastState, showInStatus && activeId ? usageCache.get(activeId) : undefined);
-    tree.showUsage = usageEnabled();
+    sidebar.update(buildViewModel(lastState, vault.list(), usageCache, usageEnabled()));
+  }
+
+  async function onSidebarMessage(m: SidebarMessage): Promise<void> {
+    const account = 'id' in m ? vault.find(m.id) : undefined;
+    const commands: Record<string, [string, unknown?]> = {
+      switch: ['tagTeam.switchTo', account],
+      actions: ['tagTeam.accountActions', account],
+      login: ['tagTeam.add', account],
+      add: ['tagTeam.add'],
+      saveCurrent: ['tagTeam.saveCurrent'],
+      repair: ['tagTeam.repair'],
+      refresh: ['tagTeam.refresh'],
+      settings: ['workbench.action.openSettings', '@ext:stringariconsultoriaemtecnologia.tag-team-claude'],
+    };
+    const entry = commands[m.type];
+    if (!entry) return;
+    if ('id' in m && !account) return void (await ctx.refresh());
+    await vscode.commands.executeCommand(entry[0], ...(entry[1] === undefined ? [] : [entry[1]]));
+    // Troca cancelada (PIN, confirmação) não muda estado: redesenha para tirar o "carregando".
+    render();
   }
 
   const ctx: CommandContext = {
@@ -69,7 +90,6 @@ export function activate(context: vscode.ExtensionContext): void {
         const state = await switcher.state();
         lastState = state;
         render();
-        tree.update(state);
         if (!ctx.loginInProgress) {
           warnOnMismatch(state);
           warnOnExpiry(state);
@@ -80,14 +100,12 @@ export function activate(context: vscode.ExtensionContext): void {
             .then((changed) => {
               if (!changed) return;
               render();
-              tree.redraw();
             })
             .catch((err) => output.warn(`Erro lendo uso: ${(err as Error).message}`));
         }
         return state;
       } catch (err) {
         statusBar.renderError(err);
-        tree.update(undefined);
         return undefined;
       }
     },
@@ -173,8 +191,8 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(
     output,
     statusBar,
-    tree,
-    vscode.window.createTreeView('tagTeam.list', { treeDataProvider: tree, showCollapseAll: true }),
+    sidebar,
+    vscode.window.registerWebviewViewProvider(SidebarViewProvider.viewId, sidebar, { webviewOptions: { retainContextWhenHidden: false } }),
     ...watchers,
     ...registerCommands(ctx),
     vscode.window.onDidChangeWindowState((s) => s.focused && scheduleRefresh()),

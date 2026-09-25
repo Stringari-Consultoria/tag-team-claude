@@ -412,6 +412,28 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     }
   }
 
+  /** Menu "⋯" de uma conta no painel lateral. */
+  async function accountActions(arg?: AccountMeta): Promise<void> {
+    const account = await pickAccount('Qual conta?', arg);
+    if (!account) return;
+    const active = account.id === (await switcher.activeId());
+    const expired = tokenHealth(account) === 'expired';
+    type Item = vscode.QuickPickItem & { run: () => Promise<void> };
+    const items: Item[] = [
+      ...(!active && !expired ? [{ label: '$(arrow-swap) Usar esta conta', run: () => switchToAccount(account) }] : []),
+      ...(expired ? [{ label: '$(sign-in) Fazer login de novo', run: () => addAccount(account.email) }] : []),
+      { label: '$(edit) Renomear', run: () => rename(account) },
+      account.locked
+        ? { label: '$(unlock) Remover PIN', run: () => clearPin(account) }
+        : { label: '$(lock) Definir PIN', description: 'pede o PIN para trocar, renomear ou remover', run: () => setPin(account) },
+      ...(!active && !expired ? [{ label: '$(sync) Renovar login agora', run: () => renewNow(account) }] : []),
+      { label: '', kind: vscode.QuickPickItemKind.Separator, run: async () => {} },
+      { label: '$(trash) Remover do Tag Team', description: 'não altera o login do Claude Code', run: () => remove(account) },
+    ];
+    const pick = await vscode.window.showQuickPick(items, { title: `${account.label} · ${account.email}`, placeHolder: 'O que fazer com esta conta?' });
+    await pick?.run();
+  }
+
   async function switchToCommand(arg?: AccountMeta): Promise<void> {
     const target = await pickAccount('Trocar para qual conta?', arg);
     if (target) await switchToAccount(target);
@@ -441,7 +463,8 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   return [
     vscode.commands.registerCommand('tagTeam.switch', guarded(switchAccount)),
     vscode.commands.registerCommand('tagTeam.switchTo', guarded(switchToCommand)),
-    vscode.commands.registerCommand('tagTeam.add', guarded(() => addAccount())),
+    vscode.commands.registerCommand('tagTeam.add', guarded((arg) => addAccount(arg?.email))),
+    vscode.commands.registerCommand('tagTeam.accountActions', guarded(accountActions)),
     vscode.commands.registerCommand('tagTeam.saveCurrent', guarded(saveCurrent)),
     vscode.commands.registerCommand('tagTeam.repair', guarded(repair)),
     vscode.commands.registerCommand('tagTeam.rename', guarded(rename)),

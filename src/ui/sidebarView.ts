@@ -1,0 +1,75 @@
+import * as crypto from 'crypto';
+import * as vscode from 'vscode';
+import type { ViewModel } from './viewModel';
+
+/** Mensagens que o webview manda para a extensão. */
+export type SidebarMessage =
+  | { type: 'ready' }
+  | { type: 'switch'; id: string }
+  | { type: 'actions'; id: string }
+  | { type: 'login'; id: string }
+  | { type: 'add' }
+  | { type: 'saveCurrent' }
+  | { type: 'repair' }
+  | { type: 'refresh' }
+  | { type: 'settings' };
+
+export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
+  static readonly viewId = 'tagTeam.list';
+  private view: vscode.WebviewView | undefined;
+  private model: ViewModel | undefined;
+  private readonly disposables: vscode.Disposable[] = [];
+
+  constructor(
+    private readonly extensionUri: vscode.Uri,
+    private readonly onMessage: (message: SidebarMessage) => void | Promise<void>,
+  ) {}
+
+  resolveWebviewView(view: vscode.WebviewView): void {
+    this.view = view;
+    const media = vscode.Uri.joinPath(this.extensionUri, 'media');
+    view.webview.options = { enableScripts: true, localResourceRoots: [media] };
+    view.webview.html = this.html(view.webview, media);
+    this.disposables.push(
+      view.webview.onDidReceiveMessage((m: SidebarMessage) => {
+        if (m.type === 'ready') return this.post();
+        return this.onMessage(m);
+      }),
+      view.onDidChangeVisibility(() => view.visible && this.post()),
+      view.onDidDispose(() => (this.view = undefined)),
+    );
+  }
+
+  update(model: ViewModel): void {
+    this.model = model;
+    this.post();
+  }
+
+  private post(): void {
+    if (this.view?.visible && this.model) void this.view.webview.postMessage({ type: 'model', model: this.model });
+  }
+
+  private html(webview: vscode.Webview, media: vscode.Uri): string {
+    const nonce = crypto.randomBytes(16).toString('base64');
+    const css = webview.asWebviewUri(vscode.Uri.joinPath(media, 'sidebar.css'));
+    const js = webview.asWebviewUri(vscode.Uri.joinPath(media, 'sidebar.js'));
+    return `<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src 'nonce-${nonce}'; img-src ${webview.cspSource} data:;">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="stylesheet" href="${css}">
+  <title>Tag Team</title>
+</head>
+<body>
+  <main id="app" aria-live="polite"></main>
+  <script nonce="${nonce}" src="${js}"></script>
+</body>
+</html>`;
+  }
+
+  dispose(): void {
+    this.disposables.forEach((d) => d.dispose());
+  }
+}

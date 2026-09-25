@@ -2,7 +2,7 @@
   "name": "tag-team-claude",
   "displayName": "Tag Team — Account Switcher for Claude Code",
   "description": "Share one machine, keep separate Claude Code logins: switch accounts in one click, see 5h/weekly usage limits and keep idle logins alive. Not affiliated with Anthropic.",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "publisher": "StringariConsultoriaemTecnologia",
   "license": "MIT",
   "icon": "resources/icon.png",
@@ -108,6 +108,11 @@
         "command": "tagTeam.showLog",
         "title": "Mostrar log",
         "category": "Tag Team"
+      },
+      {
+        "command": "tagTeam.accountActions",
+        "title": "Ações da conta",
+        "category": "Tag Team"
       }
     ],
     "viewsContainers": {
@@ -122,18 +127,13 @@
     "views": {
       "tagTeam": [
         {
+          "type": "webview",
           "id": "tagTeam.list",
           "name": "Contas",
           "icon": "resources/accounts.svg"
         }
       ]
     },
-    "viewsWelcome": [
-      {
-        "view": "tagTeam.list",
-        "contents": "Nenhuma conta salva ainda.\n[Salvar conta atual](command:tagTeam.saveCurrent)\n[Adicionar conta](command:tagTeam.add)\nSó o login do Claude Code é trocado; settings, plugins e histórico continuam compartilhados."
-      }
-    ],
     "menus": {
       "view/title": [
         {
@@ -162,43 +162,6 @@
           "group": "1_manage"
         }
       ],
-      "view/item/context": [
-        {
-          "command": "tagTeam.switchTo",
-          "when": "view == tagTeam.list && viewItem =~ /^account-inactive/",
-          "group": "inline@1"
-        },
-        {
-          "command": "tagTeam.switchTo",
-          "when": "view == tagTeam.list && viewItem =~ /^account-inactive/",
-          "group": "1_switch@1"
-        },
-        {
-          "command": "tagTeam.renewNow",
-          "when": "view == tagTeam.list && viewItem =~ /^account-inactive/",
-          "group": "2_edit@2"
-        },
-        {
-          "command": "tagTeam.rename",
-          "when": "view == tagTeam.list && viewItem =~ /^account-/",
-          "group": "2_edit@1"
-        },
-        {
-          "command": "tagTeam.setPin",
-          "when": "view == tagTeam.list && viewItem =~ /^account-/",
-          "group": "3_pin@1"
-        },
-        {
-          "command": "tagTeam.clearPin",
-          "when": "view == tagTeam.list && viewItem =~ /-locked$/",
-          "group": "3_pin@2"
-        },
-        {
-          "command": "tagTeam.remove",
-          "when": "view == tagTeam.list && viewItem =~ /^account-/",
-          "group": "4_remove@1"
-        }
-      ],
       "commandPalette": [
         {
           "command": "tagTeam.switchTo",
@@ -206,6 +169,10 @@
         },
         {
           "command": "tagTeam.refresh",
+          "when": "false"
+        },
+        {
+          "command": "tagTeam.accountActions",
           "when": "false"
         }
       ]

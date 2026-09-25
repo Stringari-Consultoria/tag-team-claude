@@ -2,7 +2,7 @@
   "name": "tag-team-claude",
   "displayName": "Tag Team — Account Switcher for Claude Code",
   "description": "%ext.description%",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "publisher": "StringariConsultoriaemTecnologia",
   "license": "MIT",
   "icon": "resources/icon.png",
@@ -197,7 +197,7 @@
       "tagTeam": [
         {
           "type": "webview",
-          "id": "tagTeam.list",
+          "id": "tagTeam.accountsView",
           "name": "%view.accounts%",
           "icon": "resources/accounts.svg"
         }
@@ -207,62 +207,62 @@
       "view/title": [
         {
           "command": "tagTeam.add",
-          "when": "view == tagTeam.list",
+          "when": "view == tagTeam.accountsView",
           "group": "navigation@1"
         },
         {
           "command": "tagTeam.refresh",
-          "when": "view == tagTeam.list",
+          "when": "view == tagTeam.accountsView",
           "group": "navigation@2"
         },
         {
           "command": "tagTeam.toggleLast",
-          "when": "view == tagTeam.list",
+          "when": "view == tagTeam.accountsView",
           "group": "1_switch@1"
         },
         {
           "command": "tagTeam.saveCurrent",
-          "when": "view == tagTeam.list",
+          "when": "view == tagTeam.accountsView",
           "group": "1_switch@2"
         },
         {
           "command": "tagTeam.lock",
-          "when": "view == tagTeam.list",
+          "when": "view == tagTeam.accountsView",
           "group": "2_security@1"
         },
         {
           "command": "tagTeam.terminateSessions",
-          "when": "view == tagTeam.list",
+          "when": "view == tagTeam.accountsView",
           "group": "2_security@2"
         },
         {
           "command": "tagTeam.enablePrivateHistory",
-          "when": "view == tagTeam.list && !config.tagTeam.privateHistory.enabled",
+          "when": "view == tagTeam.accountsView && !config.tagTeam.privateHistory.enabled",
           "group": "2_security@3"
         },
         {
           "command": "tagTeam.disablePrivateHistory",
-          "when": "view == tagTeam.list && config.tagTeam.privateHistory.enabled",
+          "when": "view == tagTeam.accountsView && config.tagTeam.privateHistory.enabled",
           "group": "2_security@3"
         },
         {
           "command": "tagTeam.setProjectAccount",
-          "when": "view == tagTeam.list && workbenchState != empty",
+          "when": "view == tagTeam.accountsView && workbenchState != empty",
           "group": "3_project@1"
         },
         {
           "command": "tagTeam.repair",
-          "when": "view == tagTeam.list",
+          "when": "view == tagTeam.accountsView",
           "group": "4_help@1"
         },
         {
           "command": "tagTeam.diagnostics",
-          "when": "view == tagTeam.list",
+          "when": "view == tagTeam.accountsView",
           "group": "4_help@2"
         },
         {
           "command": "tagTeam.showLog",
-          "when": "view == tagTeam.list",
+          "when": "view == tagTeam.accountsView",
           "group": "4_help@3"
         }
       ],

@@ -899,3 +899,12 @@ describe('traduções', () => {
     expect(Object.keys(load('package.nls.pt-br.json')).sort()).toEqual(Object.keys(load('package.nls.json')).sort());
   });
 });
+
+describe('manifesto', () => {
+  it('o painel webview não reutiliza o ID da TreeView antiga (0.6)', () => {
+    const pkg = JSON.parse(require('fs').readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
+    const views = pkg.contributes.views.tagTeam;
+    expect(views).toEqual([expect.objectContaining({ type: 'webview', id: 'tagTeam.accountsView' })]);
+    expect(JSON.stringify(pkg.contributes)).not.toContain('tagTeam.list');
+  });
+});

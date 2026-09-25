@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.8.1
+- Fix: after updating from 0.6, the sidebar could show "There is no data provider registered…" (or "No saved accounts") even though the accounts were saved. The webview now uses a new view ID, so VS Code can't mix it up with the tree view from 0.6. No data was lost.
+
 ## 0.8.0
 - **"Who is using Claude Code?"** prompt when VS Code opens and after time away (`tagTeam.askOnStartup`, `tagTeam.askOnReturnMinutes`).
 - **Keyboard shortcuts:** Ctrl+Alt+A opens the account list, and Ctrl+Alt+Shift+A switches back to the previous account.

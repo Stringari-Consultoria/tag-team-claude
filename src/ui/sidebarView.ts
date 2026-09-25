@@ -17,7 +17,11 @@ export type SidebarMessage =
   | { type: 'settings' };
 
 export class SidebarViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
-  static readonly viewId = 'tagTeam.list';
+  /**
+   * Não reutilize 'tagTeam.list': até a 0.6 esse ID era uma TreeView, e janelas com o manifesto
+   * antigo em memória mostravam "nenhum provedor de dados" em vez do painel.
+   */
+  static readonly viewId = 'tagTeam.accountsView';
   private view: vscode.WebviewView | undefined;
   private model: ViewModel | undefined;
   private extras: { strings: Record<string, string>; locale: string } | undefined;

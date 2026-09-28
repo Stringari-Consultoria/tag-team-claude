@@ -16,6 +16,7 @@ Share one machine, keep separate Claude Code logins. Save each person's account 
 - **PIN and auto-lock:** switching to a PIN-protected account asks for the PIN. After 30 minutes away from every VS Code window, the account locks itself, and Claude Code stays logged out until someone unlocks it.
 - **Private history per account (optional):** conversations (`/resume`), prompt history, checkpoints, plans and todos become separate per account. Nothing is deleted, and turning it off brings the history back.
 - **Close stale sessions:** an open Claude Code session keeps the previous account and can write it back when it refreshes its token. Tag Team can close those sessions for you, and it detects and repairs a swapped login.
+- **Projects tab:** add the folder where you keep your projects (e.g. `~/Development`) and browse every folder inside as a project, showing its type and git branch. You can open it here or in a new window, rename it, add it to favorites, hide it, or give it a preferred Claude account, which also covers the folders inside it. **Ctrl+Alt+P** searches all projects.
 - **Per-project account:** a folder can prefer an account, and Tag Team suggests switching when you open it.
 - **Diagnostics:** one command checks the keyring, files, endpoints and versions, and produces a report with no tokens and masked emails.
 - **Optional keep-alive (experimental, off by default):** renews idle accounts' logins before they expire.
@@ -58,6 +59,9 @@ Refresh tokens last about 30 days. The active account is refreshed by Claude Cod
 | `tagTeam.alerts.enabled` | `true` | Notify when crossing usage thresholds |
 | `tagTeam.alerts.thresholds` | `[80, 95]` | Thresholds, in % |
 | `tagTeam.alerts.notifyReset` | `true` | Notify when the 5-hour window frees up |
+| `tagTeam.projects.roots` | `[]` | Folders where you keep your projects (Projects tab) |
+| `tagTeam.projects.openInNewWindow` | `false` | Open projects in a new window by default |
+| `tagTeam.projects.searchDepth` | `3` | Folder levels searched by **Open Project…** |
 | `tagTeam.preferredAccount` | — | Workspace setting: the email of the account this project prefers |
 | `tagTeam.keepAlive.enabled` | `false` | Experimental: renew idle accounts before they expire |
 | `tagTeam.keepAlive.renewDaysBefore` | `7` | Days before expiry to renew |

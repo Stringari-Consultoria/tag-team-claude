@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.0
+- **Projects tab:** point Tag Team at the folder where you keep your projects (e.g. `~/Development`), and every folder inside becomes a project in a navigable tree. Each project shows its type (git repo with current branch, Node, Python…).
+- Open a project here, in a new window, or add it to the workspace. You can also rename how it shows (the folder itself is not renamed), add it to favorites, hide it, open a terminal there, reveal it in the file manager, or copy its path.
+- **Open Project…** (Ctrl+Alt+P / ⌘⌥P) searches every project under your folders.
+- **Claude account per project:** a folder can prefer a Claude account, and it also applies to the folders inside it (e.g. `clients/acme` covers every repo in it). Opening the project suggests switching to that account.
+
 ## 0.8.1
 - Fix: after updating from 0.6, the sidebar could show "There is no data provider registered…" (or "No saved accounts") even though the accounts were saved. The webview now uses a new view ID, so VS Code can't mix it up with the tree view from 0.6. No data was lost.
 

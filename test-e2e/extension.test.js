@@ -35,3 +35,21 @@ describe('Tag Team (e2e)', () => {
     assert.match(text, /Keyring \(SecretStorage\) \| store\/get\/delete worked/);
   });
 });
+
+describe('Tag Team projects (e2e)', () => {
+  it('registers project commands and shows a configured projects folder', async () => {
+    const commands = await vscode.commands.getCommands(true);
+    for (const c of ['tagTeam.projects.search', 'tagTeam.projects.addRoot', 'tagTeam.projects.open', 'tagTeam.projects.rename', 'tagTeam.projects.setAccount']) {
+      assert.ok(commands.includes(c), `missing command ${c}`);
+    }
+    const os = require('os');
+    const path = require('path');
+    const fs = require('fs');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tagteam-projects-'));
+    fs.mkdirSync(path.join(root, 'clients', 'acme'), { recursive: true });
+    await vscode.workspace.getConfiguration('tagTeam').update('projects.roots', [root], vscode.ConfigurationTarget.Global);
+    await vscode.commands.executeCommand('tagTeam.projectsView.focus');
+    await vscode.commands.executeCommand('tagTeam.projects.refresh');
+    assert.deepStrictEqual(vscode.workspace.getConfiguration('tagTeam').get('projects.roots'), [root]);
+  });
+});

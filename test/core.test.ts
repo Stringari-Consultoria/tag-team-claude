@@ -13,6 +13,7 @@ import { ActivityLog, dayKey } from '../src/core/activity';
 import { terminateClaudeProcesses } from '../src/core/processGuard';
 import { PRIVATE_ITEMS, PrivateHistory, PrivateHistoryError } from '../src/core/privateHistory';
 import { redactEmail } from '../src/core/diagnostics';
+import { gitBranch, listFolders, ProjectStore, scanProjects } from '../src/core/projects';
 import { buildViewModel, hueOf, initialsOf, usageLevel } from '../src/ui/viewModel';
 import { resolveClaudePaths, type ClaudePaths } from '../src/core/paths';
 import { fromProc, parsePs, parseTasklist } from '../src/core/processGuard';
@@ -904,7 +905,95 @@ describe('manifesto', () => {
   it('o painel webview não reutiliza o ID da TreeView antiga (0.6)', () => {
     const pkg = JSON.parse(require('fs').readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8'));
     const views = pkg.contributes.views.tagTeam;
-    expect(views).toEqual([expect.objectContaining({ type: 'webview', id: 'tagTeam.accountsView' })]);
+    expect(views).toEqual([
+      expect.objectContaining({ type: 'webview', id: 'tagTeam.accountsView' }),
+      expect.not.objectContaining({ type: 'webview' }),
+    ]);
+    expect(views[1].id).toBe('tagTeam.projectsView');
     expect(JSON.stringify(pkg.contributes)).not.toContain('tagTeam.list');
+  });
+});
+
+describe('projetos', () => {
+  async function tree(spec: Record<string, string>) {
+    const root = path.join(home, 'Development');
+    for (const [rel, content] of Object.entries(spec)) {
+      const full = path.join(root, rel);
+      await fs.mkdir(path.dirname(full), { recursive: true });
+      if (rel.endsWith('/')) await fs.mkdir(full, { recursive: true });
+      else await fs.writeFile(full, content);
+    }
+    return root;
+  }
+
+  it('lista subpastas com tipo detectado, ignorando ocultas e dependências', async () => {
+    const root = await tree({
+      'clients/caffezia/app/.git/HEAD': 'ref: refs/heads/main\n',
+      'clients/caffezia/app/package.json': '{}',
+      'clients/gurufood/.git/HEAD': 'ref: refs/heads/develop\n',
+      'personal/korvio/pyproject.toml': '',
+      'personal/korvio/node_modules/x/': '',
+      'personal/.secret/': '',
+      'sandbox/': '',
+    });
+    const top = await listFolders(root);
+    expect(top.map((f) => [f.name, f.hasChildren])).toEqual([
+      ['clients', true],
+      ['personal', true],
+      ['sandbox', false],
+    ]);
+    const clients = await listFolders(path.join(root, 'clients'));
+    expect(clients.map((c) => c.name)).toEqual(['caffezia', 'gurufood']);
+    expect(clients[1].kinds).toEqual(['git']);
+    const caffezia = await listFolders(path.join(root, 'clients', 'caffezia'));
+    expect(caffezia[0].kinds).toEqual(['git', 'node']);
+    const personal = await listFolders(path.join(root, 'personal'));
+    expect(personal).toEqual([expect.objectContaining({ name: 'korvio', kinds: ['python'], hasChildren: false })]);
+  });
+
+  it('lê a branch do git, inclusive em worktree e HEAD destacado', async () => {
+    const root = await tree({
+      'a/.git/HEAD': 'ref: refs/heads/feature/x\n',
+      'b/.git': 'gitdir: ../gitdirs/b\n',
+      'gitdirs/b/HEAD': 'ref: refs/heads/main\n',
+      'c/.git/HEAD': '0123456789abcdef0123456789abcdef01234567\n',
+      'd/': '',
+    });
+    expect(await gitBranch(path.join(root, 'a'))).toBe('feature/x');
+    expect(await gitBranch(path.join(root, 'b'))).toBe('main');
+    expect(await gitBranch(path.join(root, 'c'))).toBe('0123456');
+    expect(await gitBranch(path.join(root, 'd'))).toBeUndefined();
+  });
+
+  it('varre até a profundidade pedida para a busca rápida', async () => {
+    const root = await tree({ 'clients/imex/api/deep/x/': '', 'personal/korvio/': '' });
+    const found = await scanProjects([root], 3);
+    expect(found.map((p) => p.relative)).toEqual(['clients', 'clients/imex', 'clients/imex/api', 'personal', 'personal/korvio']);
+    expect(found.every((p) => p.root === root)).toBe(true);
+  });
+
+  it('guarda apelido, ocultos, favoritos e conta herdada pela pasta-mãe', async () => {
+    const store = new ProjectStore(memoryState());
+    const imex = path.join(home, 'Development', 'clients', 'imex-medical');
+    await store.setAlias(imex, 'Imex Medical');
+    expect(store.displayName(imex)).toBe('Imex Medical');
+    expect(store.displayName(imex + path.sep)).toBe('Imex Medical');
+    await store.setAlias(imex, 'imex-medical');
+    expect(store.alias(imex)).toBeUndefined();
+
+    await store.setHidden(imex, true);
+    expect(store.isHidden(imex)).toBe(true);
+    await store.setHidden(imex, false);
+    expect(store.isHidden(imex)).toBe(false);
+
+    await store.setFavorite(imex, true);
+    await store.setFavorite(imex, true);
+    expect(store.favorites()).toEqual([imex]);
+
+    await store.setAccount(imex, 'claude05@imex.com');
+    expect(store.accountFor(path.join(imex, 'api', 'src'))).toEqual({ email: 'claude05@imex.com', from: imex });
+    expect(store.accountFor(path.join(home, 'Development', 'personal'))).toBeUndefined();
+    await store.setAccount(imex, undefined);
+    expect(store.accountFor(imex)).toBeUndefined();
   });
 });

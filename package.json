@@ -2,7 +2,7 @@
   "name": "tag-team-claude",
   "displayName": "Tag Team — Account Switcher for Claude Code",
   "description": "%ext.description%",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "publisher": "StringariConsultoriaemTecnologia",
   "license": "MIT",
   "icon": "resources/icon.png",
@@ -182,6 +182,114 @@
         "command": "tagTeam.internal.switchToAccount",
         "title": "%cmd.internal.switchToAccount%",
         "category": "%category%"
+      },
+      {
+        "command": "tagTeam.projects.search",
+        "title": "%cmd.projects.search%",
+        "category": "%category%",
+        "icon": "$(search)"
+      },
+      {
+        "command": "tagTeam.projects.addRoot",
+        "title": "%cmd.projects.addRoot%",
+        "category": "%category%",
+        "icon": "$(new-folder)"
+      },
+      {
+        "command": "tagTeam.projects.removeRoot",
+        "title": "%cmd.projects.removeRoot%",
+        "category": "%category%",
+        "icon": "$(close)"
+      },
+      {
+        "command": "tagTeam.projects.refresh",
+        "title": "%cmd.projects.refresh%",
+        "category": "%category%",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "tagTeam.projects.open",
+        "title": "%cmd.projects.open%",
+        "category": "%category%",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "tagTeam.projects.openNewWindow",
+        "title": "%cmd.projects.openNewWindow%",
+        "category": "%category%",
+        "icon": "$(empty-window)"
+      },
+      {
+        "command": "tagTeam.projects.addToWorkspace",
+        "title": "%cmd.projects.addToWorkspace%",
+        "category": "%category%",
+        "icon": "$(add)"
+      },
+      {
+        "command": "tagTeam.projects.rename",
+        "title": "%cmd.projects.rename%",
+        "category": "%category%",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "tagTeam.projects.favorite",
+        "title": "%cmd.projects.favorite%",
+        "category": "%category%",
+        "icon": "$(star-empty)"
+      },
+      {
+        "command": "tagTeam.projects.unfavorite",
+        "title": "%cmd.projects.unfavorite%",
+        "category": "%category%",
+        "icon": "$(star-full)"
+      },
+      {
+        "command": "tagTeam.projects.hide",
+        "title": "%cmd.projects.hide%",
+        "category": "%category%",
+        "icon": "$(eye-closed)"
+      },
+      {
+        "command": "tagTeam.projects.unhide",
+        "title": "%cmd.projects.unhide%",
+        "category": "%category%",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "tagTeam.projects.showHidden",
+        "title": "%cmd.projects.showHidden%",
+        "category": "%category%",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "tagTeam.projects.hideHidden",
+        "title": "%cmd.projects.hideHidden%",
+        "category": "%category%",
+        "icon": "$(eye-closed)"
+      },
+      {
+        "command": "tagTeam.projects.setAccount",
+        "title": "%cmd.projects.setAccount%",
+        "category": "%category%",
+        "icon": "$(account)"
+      },
+      {
+        "command": "tagTeam.projects.revealInOS",
+        "title": "%cmd.projects.revealInOS%",
+        "category": "%category%",
+        "icon": "$(file-symlink-directory)"
+      },
+      {
+        "command": "tagTeam.projects.openTerminal",
+        "title": "%cmd.projects.openTerminal%",
+        "category": "%category%",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "tagTeam.projects.copyPath",
+        "title": "%cmd.projects.copyPath%",
+        "category": "%category%",
+        "icon": "$(copy)"
       }
     ],
     "viewsContainers": {
@@ -199,6 +307,11 @@
           "type": "webview",
           "id": "tagTeam.accountsView",
           "name": "%view.accounts%",
+          "icon": "resources/accounts.svg"
+        },
+        {
+          "id": "tagTeam.projectsView",
+          "name": "%view.projects%",
           "icon": "resources/accounts.svg"
         }
       ]
@@ -264,6 +377,31 @@
           "command": "tagTeam.showLog",
           "when": "view == tagTeam.accountsView",
           "group": "4_help@3"
+        },
+        {
+          "command": "tagTeam.projects.search",
+          "when": "view == tagTeam.projectsView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "tagTeam.projects.addRoot",
+          "when": "view == tagTeam.projectsView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "tagTeam.projects.refresh",
+          "when": "view == tagTeam.projectsView",
+          "group": "navigation@3"
+        },
+        {
+          "command": "tagTeam.projects.showHidden",
+          "when": "view == tagTeam.projectsView && !tagTeam.projects.showHidden",
+          "group": "1_view@1"
+        },
+        {
+          "command": "tagTeam.projects.hideHidden",
+          "when": "view == tagTeam.projectsView && tagTeam.projects.showHidden",
+          "group": "1_view@1"
         }
       ],
       "commandPalette": [
@@ -286,6 +424,95 @@
         {
           "command": "tagTeam.internal.switchToAccount",
           "when": "false"
+        },
+        {
+          "command": "tagTeam.projects.showHidden",
+          "when": "false"
+        },
+        {
+          "command": "tagTeam.projects.hideHidden",
+          "when": "false"
+        },
+        {
+          "command": "tagTeam.projects.refresh",
+          "when": "false"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "tagTeam.projects.open",
+          "when": "view == tagTeam.projectsView && viewItem =~ /^project/",
+          "group": "inline@1"
+        },
+        {
+          "command": "tagTeam.projects.openNewWindow",
+          "when": "view == tagTeam.projectsView && viewItem =~ /^project/",
+          "group": "inline@2"
+        },
+        {
+          "command": "tagTeam.projects.open",
+          "when": "view == tagTeam.projectsView && viewItem =~ /^project/",
+          "group": "1_open@1"
+        },
+        {
+          "command": "tagTeam.projects.openNewWindow",
+          "when": "view == tagTeam.projectsView && viewItem =~ /^project/",
+          "group": "1_open@2"
+        },
+        {
+          "command": "tagTeam.projects.addToWorkspace",
+          "when": "view == tagTeam.projectsView && viewItem =~ /^project/ && workbenchState != empty",
+          "group": "1_open@3"
+        },
+        {
+          "command": "tagTeam.projects.rename",
+          "when": "view == tagTeam.projectsView && viewItem =~ /^project/",
+          "group": "2_edit@1"
+        },
+        {
+          "command": "tagTeam.projects.favorite",
+          "when": "view == tagTeam.projectsView && viewItem =~ /^project/ && viewItem =~ /;nofav/",
+          "group": "2_edit@2"
+        },
+        {
+          "command": "tagTeam.projects.unfavorite",
+          "when": "view == tagTeam.projectsView && viewItem =~ /^project/ && viewItem =~ /;fav/",
+          "group": "2_edit@2"
+        },
+        {
+          "command": "tagTeam.projects.setAccount",
+          "when": "view == tagTeam.projectsView && viewItem =~ /^project/",
+          "group": "2_edit@3"
+        },
+        {
+          "command": "tagTeam.projects.hide",
+          "when": "view == tagTeam.projectsView && viewItem =~ /^project/ && viewItem =~ /;visible/ && !(viewItem =~ /;root/)",
+          "group": "2_edit@4"
+        },
+        {
+          "command": "tagTeam.projects.unhide",
+          "when": "view == tagTeam.projectsView && viewItem =~ /^project/ && viewItem =~ /;hidden/",
+          "group": "2_edit@4"
+        },
+        {
+          "command": "tagTeam.projects.openTerminal",
+          "when": "view == tagTeam.projectsView && viewItem =~ /^project/",
+          "group": "3_os@1"
+        },
+        {
+          "command": "tagTeam.projects.revealInOS",
+          "when": "view == tagTeam.projectsView && viewItem =~ /^project/",
+          "group": "3_os@2"
+        },
+        {
+          "command": "tagTeam.projects.copyPath",
+          "when": "view == tagTeam.projectsView && viewItem =~ /^project/",
+          "group": "3_os@3"
+        },
+        {
+          "command": "tagTeam.projects.removeRoot",
+          "when": "view == tagTeam.projectsView && viewItem =~ /^project/ && viewItem =~ /;root/",
+          "group": "4_root@1"
         }
       ]
     },
@@ -384,6 +611,27 @@
           "minimum": 1,
           "maximum": 25,
           "description": "%cfg.renewDays%"
+        },
+        "tagTeam.projects.roots": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "machine",
+          "markdownDescription": "%cfg.projects.roots%"
+        },
+        "tagTeam.projects.openInNewWindow": {
+          "type": "boolean",
+          "default": false,
+          "description": "%cfg.projects.newWindow%"
+        },
+        "tagTeam.projects.searchDepth": {
+          "type": "number",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 6,
+          "description": "%cfg.projects.depth%"
         }
       }
     },
@@ -397,6 +645,11 @@
         "command": "tagTeam.toggleLast",
         "key": "ctrl+alt+shift+a",
         "mac": "cmd+alt+shift+a"
+      },
+      {
+        "command": "tagTeam.projects.search",
+        "key": "ctrl+alt+p",
+        "mac": "cmd+alt+p"
       }
     ],
     "walkthroughs": [
@@ -467,6 +720,12 @@
             ]
           }
         ]
+      }
+    ],
+    "viewsWelcome": [
+      {
+        "view": "tagTeam.projectsView",
+        "contents": "%welcome.projects%"
       }
     ]
   },

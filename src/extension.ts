@@ -9,6 +9,7 @@ import { withFileLock } from './core/fileLock';
 import { KeepAlive } from './core/keepAlive';
 import { resolveClaudePaths } from './core/paths';
 import { PrivateHistory } from './core/privateHistory';
+import { ProjectStore } from './core/projects';
 import { findClaudeProcesses } from './core/processGuard';
 import { createProfileIdentifier } from './core/profile';
 import { Switcher, type ActiveState } from './core/switcher';
@@ -18,6 +19,8 @@ import { UsageService } from './core/usageService';
 import { tokenHealth, Vault, type AccountMeta } from './core/vault';
 import { activeIdOf, registerCommands, type CommandContext } from './ui/commands';
 import { accountLabel, describeAccount, formatCountdown, healthText, locale, usageLabel } from './ui/format';
+import { registerProjectCommands } from './ui/projectCommands';
+import { ProjectsTreeProvider } from './ui/projectsView';
 import { SidebarViewProvider, type SidebarMessage } from './ui/sidebarView';
 import { AccountStatusBar } from './ui/statusBar';
 import { buildViewModel } from './ui/viewModel';
@@ -53,6 +56,8 @@ export function activate(context: vscode.ExtensionContext): void {
   const usageCache = new UsageCache(context.globalState);
   const usage = new UsageService(vault, usageCache, createUsageFetcher(), { readClaudeCache: () => readClaudeUsageCache(paths) });
   const activity = new ActivityLog(context.globalState);
+  const projects = new ProjectStore(context.globalState);
+  const projectsTree = new ProjectsTreeProvider(projects, (email) => vault.list().find((a) => a.email === email)?.label);
   const privateHistory = new PrivateHistory(paths.configDir);
   // globalStorageUri é compartilhado entre as janelas do VS Code: serve de trava entre elas.
   const lockFile = path.join(context.globalStorageUri.fsPath, 'keepalive.lock');
@@ -329,7 +334,11 @@ export function activate(context: vscode.ExtensionContext): void {
   async function checkProjectAccount(): Promise<void> {
     if (projectChecked || !vscode.workspace.workspaceFolders?.length) return;
     const inspected = config().inspect<string>('preferredAccount');
-    const preferred = inspected?.workspaceFolderValue ?? inspected?.workspaceValue;
+    // Configuração do workspace tem prioridade; senão, a conta definida na aba Projetos (vale para subpastas).
+    const preferred =
+      inspected?.workspaceFolderValue ||
+      inspected?.workspaceValue ||
+      vscode.workspace.workspaceFolders.map((f) => projects.accountFor(f.uri.fsPath)?.email).find(Boolean);
     if (!preferred || context.workspaceState.get<boolean>(DONT_ASK_PROJECT_KEY)) return;
     projectChecked = true;
     const target = vault.list().find((a) => a.email.toLowerCase() === preferred.toLowerCase() || a.label === preferred);
@@ -457,6 +466,9 @@ export function activate(context: vscode.ExtensionContext): void {
     statusBar,
     sidebar,
     vscode.window.registerWebviewViewProvider(SidebarViewProvider.viewId, sidebar),
+    projectsTree,
+    vscode.window.createTreeView('tagTeam.projectsView', { treeDataProvider: projectsTree, showCollapseAll: true }),
+    ...registerProjectCommands(projectsTree, projects, vault),
     ...watchers,
     ...registerCommands(ctx),
     vscode.window.onDidChangeWindowState(() => {
@@ -470,9 +482,11 @@ export function activate(context: vscode.ExtensionContext): void {
       wasPresent = present;
     }),
     vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('tagTeam.projects')) projectsTree.refresh();
       if (e.affectsConfiguration('tagTeam')) void ctx.refresh(true);
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
+      projectsTree.refresh();
       projectChecked = false;
       void checkProjectAccount();
     }),

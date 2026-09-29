@@ -1123,7 +1123,7 @@ describe('projetos com chaves portáveis', () => {
 
     expect(machineA.key('/media/gabriel/ARQUIVOS1/Development/clients/imex-medical')).toBe('@Development/clients/imex-medical');
     expect(machineB.displayName('/home/outro/Development/clients/imex-medical')).toBe('Imex');
-    expect(machineB.favorites()).toEqual([path.join('/home/outro/Development', 'personal', 'korvio')]);
+    expect(machineB.favorites()).toEqual([path.resolve('/home/outro/Development', 'personal', 'korvio')]);
     expect(machineB.accountFor('/home/outro/Development/clients/imex-medical/api')?.email).toBe('c5@imex.com');
   });
 

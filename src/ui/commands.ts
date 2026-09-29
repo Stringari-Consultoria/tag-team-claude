@@ -26,7 +26,8 @@ export interface CommandContext {
 
 interface AccountPick extends vscode.QuickPickItem {
   account?: AccountMeta;
-  action?: 'saveCurrent' | 'add';
+  action?: 'saveCurrent' | 'add' | 'loginRemote';
+  email?: string;
 }
 
 const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
@@ -213,6 +214,13 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     const state = await switcher.state();
     const activeId = activeIdOf(state);
     const items = accountItems(vault, activeId);
+    const remote = vault.remote();
+    if (remote.length) {
+      items.push({ label: vscode.l10n.t('Log in on this machine'), kind: vscode.QuickPickItemKind.Separator });
+      for (const r of remote) {
+        items.push({ label: `$(cloud-download) ${r.label}`, description: [r.email, r.owner].filter(Boolean).join(' · '), action: 'loginRemote', email: r.email });
+      }
+    }
     items.push({ label: '', kind: vscode.QuickPickItemKind.Separator });
     if (state.kind === 'unsaved') items.push({ label: `$(save) ${vscode.l10n.t('Save current account…')}`, action: 'saveCurrent' });
     items.push({ label: `$(add) ${vscode.l10n.t('Add account…')}`, action: 'add' });
@@ -221,6 +229,7 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     if (!pick) return;
     if (pick.action === 'saveCurrent') return saveCurrent();
     if (pick.action === 'add') return addAccount();
+    if (pick.action === 'loginRemote') return addAccount(pick.email);
     if (pick.account) await switchToAccount(pick.account, state);
   }
 
@@ -320,10 +329,18 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
         return;
       }
       const { oauthAccount } = result.snapshot;
-      const label = await askLabel(oauthAccount.emailAddress, defaultLabel(oauthAccount));
+      // Conta já salva em outra máquina: apelido, dono e PIN vêm da lista sincronizada.
+      const synced = vault.syncedEntry(accountId(oauthAccount));
+      const label = synced ? undefined : await askLabel(oauthAccount.emailAddress, defaultLabel(oauthAccount));
       const meta = await switcher.saveActive(label?.trim() || undefined);
       await syncPrivateHistory(meta?.id);
-      if (meta) vscode.window.showInformationMessage(vscode.l10n.t('Account "{0}" added and active.', meta.label));
+      if (meta) {
+        vscode.window.showInformationMessage(
+          synced
+            ? vscode.l10n.t('"{0}" is now logged in on this machine too.', meta.label)
+            : vscode.l10n.t('Account "{0}" added and active.', meta.label),
+        );
+      }
     } finally {
       ctx.loginInProgress = false;
       terminal?.dispose();
@@ -428,14 +445,35 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   async function remove(arg?: AccountMeta): Promise<void> {
     const account = await pickAccount(vscode.l10n.t('Which account to remove from Tag Team?'), arg);
     if (!account || !(await unlock(account, vscode.l10n.t('remove')))) return;
+    const syncOn = config().get<boolean>('sync.enabled', true);
+    const here = vscode.l10n.t('Only from this machine');
+    const everywhere = vscode.l10n.t('From all my machines');
     const removeLabel = vscode.l10n.t('Remove');
-    const ok = await vscode.window.showWarningMessage(
+    const choice = await vscode.window.showWarningMessage(
       vscode.l10n.t('Remove "{0}" ({1}) from Tag Team? The current Claude Code login is not changed.', account.label, account.email),
-      { modal: true },
-      removeLabel,
+      {
+        modal: true,
+        detail: syncOn
+          ? vscode.l10n.t('"Only from this machine" deletes the login saved here; the account stays listed to log in again. "From all my machines" also removes it from Settings Sync, and from every machine that syncs.')
+          : undefined,
+      },
+      ...(syncOn ? [here, everywhere] : [removeLabel]),
     );
-    if (!ok) return;
-    await vault.remove(account.id);
+    if (!choice) return;
+    await vault.remove(account.id, choice !== here);
+    await ctx.refresh();
+  }
+
+  /** Conta da lista sincronizada que ainda não tem login nesta máquina. */
+  async function remoteActions(arg?: { id?: string }): Promise<void> {
+    const entry = arg?.id ? vault.remote().find((r) => r.id === arg.id) : undefined;
+    if (!entry) return;
+    const login = vscode.l10n.t('Log in on this machine');
+    const forget = vscode.l10n.t('Remove from all my machines');
+    const pick = await vscode.window.showQuickPick([`$(sign-in) ${login}`, `$(trash) ${forget}`], { title: `${entry.label} · ${entry.email}` });
+    if (!pick) return;
+    if (pick.endsWith(login)) return addAccount(entry.email);
+    await vault.forgetRemote(entry.id);
     await ctx.refresh();
   }
 
@@ -703,6 +741,17 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     vscode.commands.registerCommand('tagTeam.toggleLast', guarded(toggleLast)),
     vscode.commands.registerCommand('tagTeam.add', guarded((arg) => addAccount(arg?.email))),
     vscode.commands.registerCommand('tagTeam.accountActions', guarded(accountActions)),
+    vscode.commands.registerCommand('tagTeam.loginRemote', async (arg?: { id?: string }) => {
+      const entry = arg?.id ? vault.remote().find((r) => r.id === arg.id) : undefined;
+      if (entry) await guarded(() => addAccount(entry.email))();
+    }),
+    vscode.commands.registerCommand('tagTeam.remoteActions', async (arg?: { id?: string }) => {
+      try {
+        await remoteActions(arg);
+      } catch (err) {
+        vscode.window.showErrorMessage(`Tag Team: ${(err as Error).message}`);
+      }
+    }),
     vscode.commands.registerCommand('tagTeam.saveCurrent', guarded(saveCurrent)),
     vscode.commands.registerCommand('tagTeam.repair', guarded(repair)),
     vscode.commands.registerCommand('tagTeam.rename', guarded(rename)),

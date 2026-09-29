@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.0
+- **Sync across your machines (Settings Sync):** the account list (nickname, email, owner and PIN hash) and project preferences now sync. Tokens never sync, because refresh tokens rotate and a shared copy would log both machines out. Each machine logs in to an account once.
+- **Log in on this machine:** accounts saved on another machine show up in the sidebar and in the account picker. After signing in, their nickname, owner and PIN are applied automatically.
+- **Removing an account** asks whether to remove it only from this machine (it stays listed so you can sign in again) or from all your machines.
+- **Portable project keys:** project preferences are stored relative to the projects folder (e.g. `@Development/clients/acme`), so they work on machines where the folder lives somewhere else. Existing preferences are converted automatically.
+- New setting `tagTeam.sync.enabled` (default on).
+- **Fix:** reset countdowns could show "1h 60m".
+- **Fix:** the PIN lock icon was cut off next to long account names.
+
 ## 0.9.0
 - **Projects tab:** point Tag Team at the folder where you keep your projects (e.g. `~/Development`), and every folder inside becomes a project in a navigable tree. Each project shows its type (git repo with current branch, Node, Python…).
 - Open a project here, in a new window, or add it to the workspace. You can also rename how it shows (the folder itself is not renamed), add it to favorites, hide it, open a terminal there, reveal it in the file manager, or copy its path.

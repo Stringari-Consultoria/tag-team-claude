@@ -65,5 +65,10 @@ export function webviewStrings(): Record<string, string> {
     owner: vscode.l10n.t('Owner: {0}'),
     privateOn: vscode.l10n.t('Private history on'),
     privateOnHint: vscode.l10n.t('Each account sees only its own conversations.'),
+    remoteTitle: vscode.l10n.t('Log in on this machine'),
+    remoteHint: vscode.l10n.t('Accounts saved on your other machines (Settings Sync). Only the name, owner and PIN sync; each machine logs in once.'),
+    remoteEmpty: vscode.l10n.t('Your accounts from other machines are here. Log in once on this machine to use them.'),
+    loginHere: vscode.l10n.t('Sign in'),
+    loginHereWith: vscode.l10n.t('Log in on this machine with {0}'),
   };
 }

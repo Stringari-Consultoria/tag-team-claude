@@ -9,6 +9,8 @@ export type SidebarMessage =
   | { type: 'actions'; id: string }
   | { type: 'login'; id: string }
   | { type: 'unlock' }
+  | { type: 'loginRemote'; id: string }
+  | { type: 'remoteActions'; id: string }
   | { type: 'closeSessions' }
   | { type: 'add' }
   | { type: 'saveCurrent' }

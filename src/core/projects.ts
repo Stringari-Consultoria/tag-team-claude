@@ -129,7 +129,7 @@ export async function scanProjects(roots: string[], maxDepth = 3, limit = 2000):
   return out;
 }
 
-const KEY = 'tagTeam.projects';
+export const PROJECTS_KEY = 'tagTeam.projects';
 
 interface ProjectsState {
   aliases: Record<string, string>;
@@ -139,65 +139,97 @@ interface ProjectsState {
   accounts: Record<string, string>;
 }
 
-function normalize(p: string): string {
-  return path.resolve(p);
-}
-
-/** Preferências dos projetos por caminho: nomes, ocultos, favoritos e conta. Fica no globalState. */
+/**
+ * Preferências dos projetos: nomes, ocultos, favoritos e conta. Fica no globalState e sincroniza
+ * entre máquinas; por isso as chaves são portáveis: "@<nome da pasta de projetos>/<caminho relativo>"
+ * (ex.: "@Development/clients/imex-medical") em vez do caminho absoluto, que muda entre discos.
+ */
 export class ProjectStore {
-  constructor(private readonly state: KeyValueStore) {}
+  constructor(
+    private readonly state: KeyValueStore,
+    /** Pastas de projetos configuradas nesta máquina (caminhos absolutos). */
+    private readonly roots: () => string[] = () => [],
+  ) {}
+
+  /** Chave portável de um caminho; fora das pastas de projetos, o caminho absoluto. */
+  key(p: string): string {
+    const abs = path.resolve(p);
+    for (const root of this.roots().map((r) => path.resolve(r))) {
+      if (abs === root) return `@${path.basename(root)}`;
+      if (abs.startsWith(root + path.sep)) return `@${path.basename(root)}/${path.relative(root, abs).split(path.sep).join('/')}`;
+    }
+    return abs;
+  }
+
+  /** Caminho absoluto nesta máquina de uma chave (undefined se a pasta de projetos não existe aqui). */
+  resolve(key: string): string | undefined {
+    if (!key.startsWith('@')) return key;
+    const [name, ...rest] = key.slice(1).split('/');
+    const root = this.roots().find((r) => path.basename(path.resolve(r)) === name);
+    return root ? path.join(path.resolve(root), ...rest) : undefined;
+  }
 
   private read(): ProjectsState {
-    const s = this.state.get<Partial<ProjectsState>>(KEY) ?? {};
-    return { aliases: s.aliases ?? {}, hidden: s.hidden ?? [], favorites: s.favorites ?? [], accounts: s.accounts ?? {} };
+    const s = this.state.get<Partial<ProjectsState>>(PROJECTS_KEY) ?? {};
+    // Converte chaves antigas (caminho absoluto) para portáveis quando caem numa pasta de projetos.
+    const k = (p: string) => (p.startsWith('@') ? p : this.key(p));
+    return {
+      aliases: Object.fromEntries(Object.entries(s.aliases ?? {}).map(([p, v]) => [k(p), v])),
+      hidden: [...new Set((s.hidden ?? []).map(k))],
+      favorites: [...new Set((s.favorites ?? []).map(k))],
+      accounts: Object.fromEntries(Object.entries(s.accounts ?? {}).map(([p, v]) => [k(p), v])),
+    };
   }
 
   private async write(fn: (s: ProjectsState) => void): Promise<void> {
     const s = this.read();
     fn(s);
-    await this.state.update(KEY, s);
+    await this.state.update(PROJECTS_KEY, s);
   }
 
   alias(p: string): string | undefined {
-    return this.read().aliases[normalize(p)];
+    return this.read().aliases[this.key(p)];
   }
 
   /** Nome para exibir: o apelido, ou o nome da pasta. */
   displayName(p: string): string {
-    return this.alias(p) ?? path.basename(p);
+    return this.alias(p) ?? path.basename(path.resolve(p));
   }
 
   async setAlias(p: string, alias: string | undefined): Promise<void> {
     await this.write((s) => {
-      const key = normalize(p);
-      if (alias?.trim() && alias.trim() !== path.basename(key)) s.aliases[key] = alias.trim();
+      const key = this.key(p);
+      if (alias?.trim() && alias.trim() !== path.basename(path.resolve(p))) s.aliases[key] = alias.trim();
       else delete s.aliases[key];
     });
   }
 
   isHidden(p: string): boolean {
-    return this.read().hidden.includes(normalize(p));
+    return this.read().hidden.includes(this.key(p));
   }
 
   async setHidden(p: string, hidden: boolean): Promise<void> {
     await this.write((s) => {
-      const key = normalize(p);
+      const key = this.key(p);
       s.hidden = s.hidden.filter((h) => h !== key);
       if (hidden) s.hidden.push(key);
     });
   }
 
+  /** Favoritos que existem nesta máquina, como caminhos absolutos. */
   favorites(): string[] {
-    return this.read().favorites;
+    return this.read()
+      .favorites.map((k) => this.resolve(k))
+      .filter((p): p is string => !!p);
   }
 
   isFavorite(p: string): boolean {
-    return this.read().favorites.includes(normalize(p));
+    return this.read().favorites.includes(this.key(p));
   }
 
   async setFavorite(p: string, favorite: boolean): Promise<void> {
     await this.write((s) => {
-      const key = normalize(p);
+      const key = this.key(p);
       s.favorites = s.favorites.filter((f) => f !== key);
       if (favorite) s.favorites.push(key);
     });
@@ -205,15 +237,16 @@ export class ProjectStore {
 
   /** Conta definida exatamente nesta pasta. */
   ownAccount(p: string): string | undefined {
-    return this.read().accounts[normalize(p)];
+    return this.read().accounts[this.key(p)];
   }
 
   /** Conta da pasta ou da pasta-mãe mais próxima (ex.: clients/imex-medical vale para os repos dentro). */
   accountFor(p: string): { email: string; from: string } | undefined {
     const accounts = this.read().accounts;
-    let dir = normalize(p);
+    let dir = path.resolve(p);
     for (;;) {
-      if (accounts[dir]) return { email: accounts[dir], from: dir };
+      const email = accounts[this.key(dir)];
+      if (email) return { email, from: dir };
       const parent = path.dirname(dir);
       if (parent === dir) return undefined;
       dir = parent;
@@ -222,7 +255,7 @@ export class ProjectStore {
 
   async setAccount(p: string, email: string | undefined): Promise<void> {
     await this.write((s) => {
-      const key = normalize(p);
+      const key = this.key(p);
       if (email) s.accounts[key] = email;
       else delete s.accounts[key];
     });

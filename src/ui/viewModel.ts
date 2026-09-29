@@ -1,3 +1,4 @@
+import type { SyncedAccount } from '../core/accountSync';
 import type { ActivityLog, DayActivity } from '../core/activity';
 import type { ActiveState } from '../core/switcher';
 import { hasReset, USAGE_LABELS, type UsageCache, type UsageKey } from '../core/usage';
@@ -47,9 +48,21 @@ export type Banner =
   | { kind: 'locked'; label: string }
   | { kind: 'loggedOut' };
 
+/** Conta salva em outra máquina (Settings Sync), ainda sem login nesta. */
+export interface RemoteVM {
+  id: string;
+  label: string;
+  email: string;
+  owner?: string;
+  initials: string;
+  hue: number;
+  locked: boolean;
+}
+
 export interface ViewModel {
   active?: AccountVM;
   others: AccountVM[];
+  remote: RemoteVM[];
   banner?: Banner;
   usageEnabled: boolean;
   privateHistory: boolean;
@@ -57,6 +70,7 @@ export interface ViewModel {
 }
 
 export interface ViewModelExtras {
+  remote?: SyncedAccount[];
   activity?: ActivityLog;
   usageUnavailable?: (id: string) => boolean;
   privateHistory?: boolean;
@@ -173,5 +187,14 @@ export function buildViewModel(
   active ??= vms.find((a) => a.active);
   const others = vms.filter((a) => !a.active);
   if (!usageEnabled) for (const a of [active, ...others]) if (a) a.usage = [];
-  return { active, others, banner, usageEnabled, privateHistory: !!extras.privateHistory, now };
+  const remote = (extras.remote ?? []).map((r) => ({
+    id: r.id,
+    label: r.label,
+    email: r.email,
+    owner: r.owner,
+    initials: initialsOf(r.label),
+    hue: hueOf(r.id),
+    locked: !!r.pin,
+  }));
+  return { active, others, remote, banner, usageEnabled, privateHistory: !!extras.privateHistory, now };
 }

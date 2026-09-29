@@ -22,6 +22,7 @@
     refresh: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.5 8A5.5 5.5 0 0 1 3.3 10.9l.9-.5A4.5 4.5 0 1 0 5 4.4V6H4V2.5h3.5v1H5.6A5.5 5.5 0 0 1 13.5 8Z"/></svg>',
     gear: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.1 1l.4 1.8c.4.1.8.3 1.1.5l1.6-1 1.5 1.5-1 1.6c.2.3.4.7.5 1.1l1.8.4v2.2l-1.8.4c-.1.4-.3.8-.5 1.1l1 1.6-1.5 1.5-1.6-1c-.3.2-.7.4-1.1.5L9.1 15H6.9l-.4-1.8c-.4-.1-.8-.3-1.1-.5l-1.6 1-1.5-1.5 1-1.6a4 4 0 0 1-.5-1.1L1 9.1V6.9l1.8-.4c.1-.4.3-.8.5-1.1l-1-1.6 1.5-1.5 1.6 1c.3-.2.7-.4 1.1-.5L6.9 1h2.2ZM8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Zm0 1a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Z"/></svg>',
     shield: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1 2.5 3v4.2c0 3.4 2.3 6.4 5.5 7.8 3.2-1.4 5.5-4.4 5.5-7.8V3L8 1Zm4.5 6.2c0 2.8-1.8 5.3-4.5 6.7-2.7-1.4-4.5-3.9-4.5-6.7V3.7L8 2.1l4.5 1.6v3.5Z"/></svg>',
+    cloud: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M12 7.1A4.5 4.5 0 0 0 3.3 6 3.5 3.5 0 0 0 4 13h7.5a3 3 0 0 0 .5-5.9ZM11.5 12H4a2.5 2.5 0 0 1-.3-5l.4-.1.1-.4a3.5 3.5 0 0 1 6.8.9l.1.5.5.1a2 2 0 0 1-.1 4Z"/></svg>',
     stop: '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1a7 7 0 1 1 0 14A7 7 0 0 1 8 1Zm0 1a6 6 0 1 0 0 12A6 6 0 0 0 8 2Zm-2 4h4v4H6V6Z"/></svg>',
   };
 
@@ -37,12 +38,10 @@
 
   /** "2h 14m", "3d 9h", "12m" */
   function countdown(ms, now) {
-    let diff = Math.max(0, ms - now);
-    const d = Math.floor(diff / 86400000);
-    diff -= d * 86400000;
-    const h = Math.floor(diff / 3600000);
-    diff -= h * 3600000;
-    const m = Math.max(1, Math.round(diff / 60000));
+    const total = Math.max(1, Math.ceil((ms - now) / 60000));
+    const d = Math.floor(total / 1440);
+    const h = Math.floor((total % 1440) / 60);
+    const m = total % 60;
     if (d > 0) return `${d}d ${h}h`;
     if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m`;
     return `${m}m`;
@@ -159,7 +158,7 @@
       <div class="head">
         ${avatar(a, locked ? 'lock' : warn ? 'warn' : 'ok')}
         <div class="who">
-          <div class="name">${esc(a.label)}${a.locked ? `<span class="lock" title="${tr('pinProtected')}">${ICONS.lock}</span>` : ''}</div>
+          <div class="name"><span class="label">${esc(a.label)}</span>${a.locked ? `<span class="lock" title="${tr('pinProtected')}">${ICONS.lock}</span>` : ''}</div>
           ${whoLine(a, true)}
         </div>
         <div class="actions">
@@ -188,7 +187,7 @@
       <div class="head">
         ${avatar(a, '')}
         <div class="who">
-          <div class="name">${esc(a.label)}${a.locked ? `<span class="lock" title="${tr('pinProtected')}">${ICONS.lock}</span>` : ''}</div>
+          <div class="name"><span class="label">${esc(a.label)}</span>${a.locked ? `<span class="lock" title="${tr('pinProtected')}">${ICONS.lock}</span>` : ''}</div>
           ${whoLine(a, false)}
         </div>
         <div class="actions">
@@ -230,12 +229,36 @@
     </div>`;
   }
 
+  /** Conta salva em outra máquina (Settings Sync), sem login nesta: botão "Entrar". */
+  function remoteCard(r) {
+    return `<article class="card compact remote" aria-label="${tr('account', r.label)}">
+      <div class="head">
+        ${avatar(r, '')}
+        <div class="who">
+          <div class="name"><span class="label">${esc(r.label)}</span>${r.locked ? `<span class="lock" title="${tr('pinProtected')}">${ICONS.lock}</span>` : ''}</div>
+          ${whoLine(r, false)}
+        </div>
+        <div class="actions">
+          <button class="btn secondary" data-action="loginRemote" data-id="${esc(r.id)}" aria-label="${tr('loginHereWith', r.label)}">${tr('loginHere')}</button>
+          <button class="icon-btn" data-action="remoteActions" data-id="${esc(r.id)}" title="${tr('moreActions')}" aria-label="${tr('moreActionsFor', r.label)}">${ICONS.more}</button>
+        </div>
+      </div>
+    </article>`;
+  }
+
+  function remoteSection() {
+    const remote = model.remote || [];
+    if (!remote.length) return '';
+    return `<div class="section-title" title="${tr('remoteHint')}">${ICONS.cloud}<span style="flex:1;margin-left:6px">${tr('remoteTitle')}</span><span>${remote.length}</span></div>
+      <div class="stack">${remote.map(remoteCard).join('')}</div>`;
+  }
+
   function render() {
     if (!model) return;
     const now = Date.now();
     const { active, others } = model;
     if (!active && others.length === 0) {
-      app.innerHTML = banner(model.banner) + empty();
+      app.innerHTML = banner(model.banner) + (model.remote?.length ? `<div class="empty-remote">${tr('remoteEmpty')}</div>${remoteSection()}` : empty());
       return;
     }
     const loggedOut =
@@ -249,6 +272,7 @@
       ${banner(model.banner)}${loggedOut}
       ${active ? `<div class="section-title" style="margin-top:0">${tr('inUse')}${privacy}</div>${activeCard(active, now)}` : ''}
       ${others.length ? `<div class="section-title">${active ? tr('otherAccounts') : tr('accounts')} <span>${others.length}</span></div><div class="stack">${others.map((a) => otherCard(a, now)).join('')}</div>` : ''}
+      ${remoteSection()}
       <div style="margin-top:14px"><button class="btn block secondary" data-action="add">${ICONS.plus}${tr('addAccount')}</button></div>
       <div class="hint">
         <button class="btn ghost" data-action="refresh">${ICONS.refresh} ${tr('refresh')}</button>

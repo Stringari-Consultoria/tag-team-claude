@@ -2,7 +2,7 @@
   "name": "tag-team-claude",
   "displayName": "Tag Team — Account Switcher for Claude Code",
   "description": "%ext.description%",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "publisher": "StringariConsultoriaemTecnologia",
   "license": "MIT",
   "icon": "resources/icon.png",
@@ -290,6 +290,16 @@
         "title": "%cmd.projects.copyPath%",
         "category": "%category%",
         "icon": "$(copy)"
+      },
+      {
+        "command": "tagTeam.loginRemote",
+        "title": "%cmd.loginRemote%",
+        "category": "%category%"
+      },
+      {
+        "command": "tagTeam.remoteActions",
+        "title": "%cmd.remoteActions%",
+        "category": "%category%"
       }
     ],
     "viewsContainers": {
@@ -435,6 +445,14 @@
         },
         {
           "command": "tagTeam.projects.refresh",
+          "when": "false"
+        },
+        {
+          "command": "tagTeam.loginRemote",
+          "when": "false"
+        },
+        {
+          "command": "tagTeam.remoteActions",
           "when": "false"
         }
       ],
@@ -632,6 +650,11 @@
           "minimum": 1,
           "maximum": 6,
           "description": "%cfg.projects.depth%"
+        },
+        "tagTeam.sync.enabled": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "%cfg.sync%"
         }
       }
     },

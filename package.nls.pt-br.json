@@ -81,5 +81,8 @@
   "welcome.projects": "Aponte o Tag Team para a pasta onde ficam seus projetos (ex.: ~/Development). Cada pasta dentro dela vira um projeto que você pode renomear e abrir.\n[Escolher pasta de projetos](command:tagTeam.projects.addRoot)",
   "cfg.projects.roots": "Pastas onde ficam seus projetos. Cada pasta dentro delas aparece na aba **Projetos**.",
   "cfg.projects.newWindow": "Abrir projetos em nova janela por padrão (Enter em \"Abrir projeto…\").",
-  "cfg.projects.depth": "Quantos níveis de pastas o \"Abrir projeto…\" procura abaixo de cada pasta de projetos."
+  "cfg.projects.depth": "Quantos níveis de pastas o \"Abrir projeto…\" procura abaixo de cada pasta de projetos.",
+  "cfg.sync": "Sincroniza a lista de contas (apelido, email, dono e hash do PIN) e as preferências de projetos entre as suas máquinas pelo **Settings Sync**. Tokens nunca sincronizam: cada máquina faz login uma vez em cada conta.",
+  "cmd.loginRemote": "Entrar nesta máquina",
+  "cmd.remoteActions": "Ações da conta sincronizada"
 }

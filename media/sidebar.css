@@ -421,3 +421,22 @@ svg { width: 16px; height: 16px; fill: currentColor; flex: none; }
 .chip svg { width: 12px; height: 12px; }
 
 .hint { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px 8px; }
+
+/* ---------- 0.10: contas de outras máquinas (Settings Sync) ---------- */
+
+.card.remote { border-style: dashed; }
+.card.remote .avatar { opacity: 0.75; }
+
+.empty-remote {
+  margin: 4px 2px 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.section-title svg { width: 13px; height: 13px; }
+
+.name .label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

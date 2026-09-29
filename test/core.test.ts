@@ -14,6 +14,8 @@ import { terminateClaudeProcesses } from '../src/core/processGuard';
 import { PRIVATE_ITEMS, PrivateHistory, PrivateHistoryError } from '../src/core/privateHistory';
 import { redactEmail } from '../src/core/diagnostics';
 import { gitBranch, listFolders, ProjectStore, scanProjects } from '../src/core/projects';
+import { AccountDirectory, SYNC_ACCOUNTS_KEY } from '../src/core/accountSync';
+import { countdownText } from '../src/core/time';
 import { buildViewModel, hueOf, initialsOf, usageLevel } from '../src/ui/viewModel';
 import { resolveClaudePaths, type ClaudePaths } from '../src/core/paths';
 import { fromProc, parsePs, parseTasklist } from '../src/core/processGuard';
@@ -995,5 +997,156 @@ describe('projetos', () => {
     expect(store.accountFor(path.join(home, 'Development', 'personal'))).toBeUndefined();
     await store.setAccount(imex, undefined);
     expect(store.accountFor(imex)).toBeUndefined();
+  });
+});
+
+describe('sincronização entre máquinas', () => {
+  /** Duas máquinas: keyring e estado local separados; o estado sincronizado (Settings Sync) é compartilhado. */
+  function twoMachines() {
+    const synced = memoryState();
+    let clock = 1_000;
+    const tick = () => (clock += 10);
+    const machine = () => {
+      const secrets = memorySecrets();
+      const local = memoryState();
+      const dir = new AccountDirectory(synced, () => true, tick);
+      return { secrets, vault: new Vault(secrets, local, dir), dir };
+    };
+    return { a: machine(), b: machine(), synced };
+  }
+  const snap = (tag: string) => ({ credentials: creds(tag, 'org-' + tag), oauthAccount: account(tag, 'org-' + tag) });
+
+  it('publica só metadados, nunca tokens', async () => {
+    const { a, synced } = twoMachines();
+    await a.vault.save(snap('x'), 'Conta X');
+    await a.vault.setPin('uuid-x:org-x', '1234');
+    const raw = JSON.stringify(synced.get(SYNC_ACCOUNTS_KEY));
+    expect(raw).toContain('Conta X');
+    expect(raw).not.toContain('access-x');
+    expect(raw).not.toContain('refresh-x');
+    expect(raw).not.toContain('1234');
+  });
+
+  it('conta salva em A aparece em B para entrar; o login em B herda apelido, dono e PIN', async () => {
+    const { a, b } = twoMachines();
+    const x = await a.vault.save(snap('x'), 'Conta X');
+    await a.vault.updateMeta(x.id, { owner: 'Gabriel' });
+    await a.vault.setPin(x.id, '1234');
+
+    expect(b.vault.remote().map((r) => [r.label, r.owner])).toEqual([['Conta X', 'Gabriel']]);
+
+    // Login da mesma conta em B (tokens próprios de B).
+    const inB = await b.vault.save(snap('x'));
+    expect(inB).toMatchObject({ label: 'Conta X', owner: 'Gabriel', locked: true });
+    expect(await b.vault.checkPin(x.id, '1234')).toBe(true);
+    expect(await b.vault.checkPin(x.id, '0000')).toBe(false);
+    expect(b.vault.remote()).toEqual([]);
+    // Tokens de cada máquina continuam separados.
+    expect((await b.vault.load(x.id))!.credentials.claudeAiOauth.accessToken).toBe('access-x');
+  });
+
+  it('renomear, trocar dono e PIN em uma máquina chega na outra', async () => {
+    const { a, b } = twoMachines();
+    const x = await a.vault.save(snap('x'), 'X');
+    await b.vault.save(snap('x'));
+    await a.vault.rename(x.id, 'Novo nome');
+    await a.vault.setPin(x.id, '9999');
+
+    expect(await b.vault.applyDirectory()).toBe(true);
+    expect(b.vault.find(x.id)).toMatchObject({ label: 'Novo nome', locked: true });
+    expect(await b.vault.checkPin(x.id, '9999')).toBe(true);
+    expect(await b.vault.applyDirectory()).toBe(false);
+
+    await b.vault.setPin(x.id, undefined);
+    await a.vault.applyDirectory();
+    expect(a.vault.find(x.id)!.locked).toBeFalsy();
+    expect(await a.vault.checkPin(x.id, 'qualquer')).toBe(true);
+  });
+
+  it('renovar token não publica nada', async () => {
+    const { a, synced } = twoMachines();
+    const x = await a.vault.save(snap('x'), 'X');
+    const before = JSON.stringify(synced.get(SYNC_ACCOUNTS_KEY));
+    const rotated = snap('x');
+    rotated.credentials.claudeAiOauth.refreshToken = 'refresh-x-2';
+    await a.vault.save(rotated);
+    expect(JSON.stringify(synced.get(SYNC_ACCOUNTS_KEY))).toBe(before);
+    expect(a.vault.find(x.id)!.label).toBe('X');
+  });
+
+  it('remover de todas as máquinas propaga; remover só desta máquina mantém para entrar de novo', async () => {
+    const { a, b } = twoMachines();
+    const x = await a.vault.save(snap('x'), 'X');
+    const y = await a.vault.save(snap('y'), 'Y');
+    await b.vault.save(snap('x'));
+    await b.vault.save(snap('y'));
+
+    await a.vault.remove(y.id, false);
+    await b.vault.applyDirectory();
+    expect(b.vault.find(y.id)).toBeDefined();
+    expect(a.vault.remote().map((r) => r.id)).toEqual([y.id]);
+
+    await a.vault.remove(x.id, true);
+    await b.vault.applyDirectory();
+    expect(b.vault.find(x.id)).toBeUndefined();
+    expect(await b.vault.load(x.id)).toBeUndefined();
+    expect(b.vault.remote().map((r) => r.id)).toEqual([]);
+  });
+
+  it('contas antigas (antes da sincronização) são publicadas na primeira vez', async () => {
+    const synced = memoryState();
+    const secrets = memorySecrets();
+    const local = memoryState();
+    await new Vault(secrets, local).save(snap('x'), 'Antiga');
+    const vault = new Vault(secrets, local, new AccountDirectory(synced));
+    await vault.applyDirectory();
+    expect(Object.values(synced.get<Record<string, { label: string }>>(SYNC_ACCOUNTS_KEY)!).map((e) => e.label)).toEqual(['Antiga']);
+  });
+
+  it('desligado, não publica nem lista contas remotas', async () => {
+    const synced = memoryState();
+    const vault = new Vault(memorySecrets(), memoryState(), new AccountDirectory(synced, () => false));
+    await vault.save(snap('x'), 'X');
+    expect(synced.get(SYNC_ACCOUNTS_KEY)).toBeUndefined();
+    expect(vault.remote()).toEqual([]);
+  });
+});
+
+describe('projetos com chaves portáveis', () => {
+  it('guarda relativo à pasta de projetos e resolve em outro disco', async () => {
+    const synced = memoryState();
+    const machineA = new ProjectStore(synced, () => ['/media/gabriel/ARQUIVOS1/Development']);
+    const machineB = new ProjectStore(synced, () => ['/home/outro/Development']);
+    await machineA.setAlias('/media/gabriel/ARQUIVOS1/Development/clients/imex-medical', 'Imex');
+    await machineA.setFavorite('/media/gabriel/ARQUIVOS1/Development/personal/korvio', true);
+    await machineA.setAccount('/media/gabriel/ARQUIVOS1/Development/clients/imex-medical', 'c5@imex.com');
+
+    expect(machineA.key('/media/gabriel/ARQUIVOS1/Development/clients/imex-medical')).toBe('@Development/clients/imex-medical');
+    expect(machineB.displayName('/home/outro/Development/clients/imex-medical')).toBe('Imex');
+    expect(machineB.favorites()).toEqual([path.join('/home/outro/Development', 'personal', 'korvio')]);
+    expect(machineB.accountFor('/home/outro/Development/clients/imex-medical/api')?.email).toBe('c5@imex.com');
+  });
+
+  it('converte preferências antigas (caminho absoluto) para a chave portável', async () => {
+    const state = memoryState();
+    await state.update('tagTeam.projects', { aliases: { '/d/Development/a': 'A' }, hidden: ['/d/Development/b'], favorites: [], accounts: {} });
+    const store = new ProjectStore(state, () => ['/d/Development']);
+    expect(store.alias('/d/Development/a')).toBe('A');
+    expect(store.isHidden('/d/Development/b')).toBe(true);
+    await store.setFavorite('/d/Development/a', true);
+    expect(state.get<{ aliases: Record<string, string> }>('tagTeam.projects')!.aliases).toEqual({ '@Development/a': 'A' });
+  });
+});
+
+describe('contagem regressiva', () => {
+  const M = 60_000;
+  it('nunca mostra 60m e arredonda para cima', () => {
+    expect(countdownText(119.6 * M, 0)).toBe('2h 00m');
+    expect(countdownText(119 * M, 0)).toBe('1h 59m');
+    expect(countdownText(60 * M, 0)).toBe('1h 00m');
+    expect(countdownText(59.2 * M, 0)).toBe('1h 00m');
+    expect(countdownText(30 * 1000, 0)).toBe('1m');
+    expect(countdownText(-5, 0)).toBe('1m');
+    expect(countdownText((3 * 1440 + 9 * 60 + 30) * M, 0)).toBe('3d 9h');
   });
 });

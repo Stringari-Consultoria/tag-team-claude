@@ -1,3 +1,4 @@
+import type { AccountDirectory, SyncedAccount } from './accountSync';
 import type { CredentialsFile, OauthAccount } from './claudeFiles';
 import { hashPin, verifyPin, type PinHash } from './pin';
 
@@ -37,6 +38,8 @@ export interface AccountMeta {
   needsLogin?: boolean;
   /** Pessoa dona da conta. Sugestões de troca por limite só consideram contas da mesma pessoa. */
   owner?: string;
+  /** Versão da lista sincronizada (updatedAt) já aplicada a esta conta nesta máquina. */
+  syncedAt?: number;
 }
 
 export type TokenHealth = 'ok' | 'expiring' | 'expired' | 'unknown';
@@ -65,6 +68,8 @@ export class Vault {
   constructor(
     private readonly secrets: SecretStore,
     private readonly state: KeyValueStore,
+    /** Lista sincronizada entre máquinas (Settings Sync). Sem ela, tudo fica só nesta máquina. */
+    private readonly directory?: AccountDirectory,
   ) {}
 
   list(): AccountMeta[] {
@@ -80,26 +85,40 @@ export class Vault {
     return raw ? (JSON.parse(raw) as AccountSnapshot) : undefined;
   }
 
-  /** Cria ou atualiza a conta. Sem `label`, mantém o apelido existente. */
+  /**
+   * Cria ou atualiza a conta. Sem `label`, mantém o apelido existente ou, numa conta nova que já
+   * está na lista sincronizada (salva em outra máquina), usa apelido, dono e PIN de lá.
+   */
   async save(snapshot: AccountSnapshot, label?: string): Promise<AccountMeta> {
     const id = accountId(snapshot.oauthAccount);
     const existing = this.find(id);
+    const synced = !existing && label === undefined ? this.syncedEntry(id) : undefined;
     const meta: AccountMeta = {
       id,
-      label: label ?? existing?.label ?? defaultLabel(snapshot.oauthAccount),
+      label: label ?? existing?.label ?? synced?.label ?? defaultLabel(snapshot.oauthAccount),
       email: snapshot.oauthAccount.emailAddress,
       organizationName: snapshot.oauthAccount.organizationName,
       subscriptionType: snapshot.credentials.claudeAiOauth.subscriptionType,
       savedAt: Date.now(),
       refreshTokenExpiresAt: snapshot.credentials.claudeAiOauth.refreshTokenExpiresAt,
-      locked: existing?.locked,
+      locked: existing?.locked ?? (synced?.pin ? true : undefined),
       renewedAt: existing?.renewedAt,
-      owner: existing?.owner,
+      owner: existing?.owner ?? synced?.owner,
+      syncedAt: existing?.syncedAt ?? synced?.updatedAt,
     };
     // Segredo primeiro: se falhar, o índice não aponta para uma conta sem token.
     await this.secrets.store(SECRET_PREFIX + id, JSON.stringify(snapshot));
+    if (synced?.pin) await this.secrets.store(PIN_PREFIX + id, JSON.stringify(synced.pin));
     await this.writeIndex([...this.list().filter((a) => a.id !== id), meta]);
-    return meta;
+    // Renovar token não muda nada que sincroniza; só publica conta nova ou dados alterados.
+    const changed =
+      !synced &&
+      (!existing ||
+        existing.label !== meta.label ||
+        existing.email !== meta.email ||
+        existing.organizationName !== meta.organizationName ||
+        existing.subscriptionType !== meta.subscriptionType);
+    return changed ? ((await this.publish(id)) ?? meta) : meta;
   }
 
   async rename(id: string, label: string): Promise<void> {
@@ -127,12 +146,18 @@ export class Vault {
 
   async updateMeta(id: string, patch: Partial<Pick<AccountMeta, 'label' | 'renewedAt' | 'needsLogin' | 'owner'>>): Promise<void> {
     await this.writeIndex(this.list().map((a) => (a.id === id ? { ...a, ...patch } : a)));
+    if ('label' in patch || 'owner' in patch) await this.publish(id);
   }
 
-  async remove(id: string): Promise<void> {
+  /**
+   * Remove a conta desta máquina (tokens e PIN). Com `everywhere`, também some da lista
+   * sincronizada; sem, ela continua lá e aparece como "entrar nesta máquina".
+   */
+  async remove(id: string, everywhere = true): Promise<void> {
     await this.writeIndex(this.list().filter((a) => a.id !== id));
     await this.secrets.delete(SECRET_PREFIX + id);
     await this.secrets.delete(PIN_PREFIX + id);
+    if (everywhere) await this.directory?.tombstone(id);
   }
 
   /** Define o PIN da conta; `undefined` remove. */
@@ -140,6 +165,73 @@ export class Vault {
     if (pin === undefined) await this.secrets.delete(PIN_PREFIX + id);
     else await this.secrets.store(PIN_PREFIX + id, JSON.stringify(await hashPin(pin)));
     await this.writeIndex(this.list().map((a) => (a.id === id ? { ...a, locked: pin !== undefined } : a)));
+    await this.publish(id);
+  }
+
+  /** Conta salva em outra máquina (lista sincronizada), se houver. */
+  syncedEntry(id: string): SyncedAccount | undefined {
+    const e = this.directory?.get(id);
+    return e && !e.removed ? e : undefined;
+  }
+
+  /** Contas da lista sincronizada que ainda não têm login nesta máquina. */
+  remote(): SyncedAccount[] {
+    return this.directory?.remote(this.list().map((a) => a.id)) ?? [];
+  }
+
+  /** Tira uma conta da lista sincronizada (de todas as máquinas) sem login aqui. */
+  async forgetRemote(id: string): Promise<void> {
+    await this.directory?.tombstone(id);
+  }
+
+  /**
+   * Aplica o que chegou de outras máquinas: apelido, dono, PIN e remoções mais recentes que a
+   * versão já aplicada aqui. Contas locais que ainda não estão na lista são publicadas.
+   * Retorna true se algo mudou nesta máquina.
+   */
+  async applyDirectory(): Promise<boolean> {
+    if (!this.directory?.enabled()) return false;
+    let changed = false;
+    for (const meta of this.list()) {
+      const entry = this.directory.get(meta.id);
+      if (!entry) {
+        await this.publish(meta.id);
+        continue;
+      }
+      if (entry.updatedAt <= (meta.syncedAt ?? 0)) continue;
+      changed = true;
+      if (entry.removed) {
+        await this.remove(meta.id, false);
+        continue;
+      }
+      if (entry.pin) await this.secrets.store(PIN_PREFIX + meta.id, JSON.stringify(entry.pin));
+      else await this.secrets.delete(PIN_PREFIX + meta.id);
+      await this.writeIndex(
+        this.list().map((a) =>
+          a.id === meta.id ? { ...a, label: entry.label, owner: entry.owner, locked: entry.pin ? true : undefined, syncedAt: entry.updatedAt } : a,
+        ),
+      );
+    }
+    return changed;
+  }
+
+  /** Publica a conta na lista sincronizada e registra a versão como já aplicada aqui. */
+  private async publish(id: string): Promise<AccountMeta | undefined> {
+    const meta = this.find(id);
+    if (!meta || !this.directory) return meta;
+    const rawPin = await this.secrets.get(PIN_PREFIX + id);
+    const stamp = await this.directory.publish(id, {
+      label: meta.label,
+      email: meta.email,
+      organizationName: meta.organizationName,
+      subscriptionType: meta.subscriptionType,
+      owner: meta.owner,
+      pin: rawPin ? (JSON.parse(rawPin) as PinHash) : undefined,
+    });
+    if (stamp === undefined) return meta;
+    const updated = { ...meta, syncedAt: stamp };
+    await this.writeIndex(this.list().map((a) => (a.id === id ? updated : a)));
+    return updated;
   }
 
   /** Contas sem PIN sempre passam. */

@@ -81,5 +81,8 @@
   "welcome.projects": "Point Tag Team at the folder where you keep your projects (e.g. ~/Development). Every folder inside becomes a project you can rename and open.\n[Choose projects folder](command:tagTeam.projects.addRoot)",
   "cfg.projects.roots": "Folders where you keep your projects. Each folder inside them shows up in the **Projects** tab.",
   "cfg.projects.newWindow": "Open projects in a new window by default (Enter in \"Open Project…\").",
-  "cfg.projects.depth": "How many folder levels \"Open Project…\" searches below each projects folder."
+  "cfg.projects.depth": "How many folder levels \"Open Project…\" searches below each projects folder.",
+  "cfg.sync": "Sync the account list (nickname, email, owner and PIN hash) and project preferences across your machines with **Settings Sync**. Tokens never sync: each machine logs in to an account once.",
+  "cmd.loginRemote": "Log In on This Machine",
+  "cmd.remoteActions": "Synced Account Actions"
 }

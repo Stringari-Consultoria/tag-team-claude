@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { countdownText } from '../core/time';
 import type { UsageKey } from '../core/usage';
 import { tokenHealth, type AccountMeta } from '../core/vault';
 
@@ -45,15 +46,7 @@ export function formatReset(ms: number, now = Date.now()): string {
 
 /** "1h 10m", "3d 9h", "12m" */
 export function formatCountdown(ms: number, now = Date.now()): string {
-  let diff = Math.max(0, ms - now);
-  const d = Math.floor(diff / DAY_MS);
-  diff -= d * DAY_MS;
-  const h = Math.floor(diff / 3600000);
-  diff -= h * 3600000;
-  const m = Math.max(1, Math.round(diff / 60000));
-  if (d > 0) return `${d}d ${h}h`;
-  if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m`;
-  return `${m}m`;
+  return countdownText(ms, now);
 }
 
 export function usageLabel(key: UsageKey): string {

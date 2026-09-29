@@ -9,7 +9,8 @@ import { withFileLock } from './core/fileLock';
 import { KeepAlive } from './core/keepAlive';
 import { resolveClaudePaths } from './core/paths';
 import { PrivateHistory } from './core/privateHistory';
-import { ProjectStore } from './core/projects';
+import { PROJECTS_KEY, ProjectStore } from './core/projects';
+import { AccountDirectory, SYNC_ACCOUNTS_KEY } from './core/accountSync';
 import { findClaudeProcesses } from './core/processGuard';
 import { createProfileIdentifier } from './core/profile';
 import { Switcher, type ActiveState } from './core/switcher';
@@ -20,7 +21,7 @@ import { tokenHealth, Vault, type AccountMeta } from './core/vault';
 import { activeIdOf, registerCommands, type CommandContext } from './ui/commands';
 import { accountLabel, describeAccount, formatCountdown, healthText, locale, usageLabel } from './ui/format';
 import { registerProjectCommands } from './ui/projectCommands';
-import { ProjectsTreeProvider } from './ui/projectsView';
+import { projectRoots, ProjectsTreeProvider } from './ui/projectsView';
 import { SidebarViewProvider, type SidebarMessage } from './ui/sidebarView';
 import { AccountStatusBar } from './ui/statusBar';
 import { buildViewModel } from './ui/viewModel';
@@ -51,12 +52,15 @@ function config() {
 
 export function activate(context: vscode.ExtensionContext): void {
   const paths = resolveClaudePaths();
-  const vault = new Vault(context.secrets, context.globalState);
+  // Settings Sync leva só a lista de contas (sem tokens) e as preferências de projetos.
+  context.globalState.setKeysForSync([SYNC_ACCOUNTS_KEY, PROJECTS_KEY]);
+  const directory = new AccountDirectory(context.globalState, () => config().get<boolean>('sync.enabled', true));
+  const vault = new Vault(context.secrets, context.globalState, directory);
   const switcher = new Switcher(paths, vault, { credentials: createCredentialStore(paths), identify: createProfileIdentifier() });
   const usageCache = new UsageCache(context.globalState);
   const usage = new UsageService(vault, usageCache, createUsageFetcher(), { readClaudeCache: () => readClaudeUsageCache(paths) });
   const activity = new ActivityLog(context.globalState);
-  const projects = new ProjectStore(context.globalState);
+  const projects = new ProjectStore(context.globalState, projectRoots);
   const projectsTree = new ProjectsTreeProvider(projects, (email) => vault.list().find((a) => a.email === email)?.label);
   const privateHistory = new PrivateHistory(paths.configDir);
   // globalStorageUri é compartilhado entre as janelas do VS Code: serve de trava entre elas.
@@ -89,6 +93,7 @@ export function activate(context: vscode.ExtensionContext): void {
     statusBar.render(lastState, showInStatus && meta ? usageCache.get(meta.id) : undefined);
     sidebar.update(
       buildViewModel(lastState, vault.list(), usageCache, usageEnabled(), Date.now(), {
+        remote: vault.remote(),
         activity,
         usageUnavailable: (id) => usage.unavailable(id),
         privateHistory: privateOn,
@@ -108,6 +113,9 @@ export function activate(context: vscode.ExtensionContext): void {
     diagnostics: () => diagnosticsReport(),
     async refresh(force = false) {
       try {
+        if (await vault.applyDirectory().catch((err) => void output.warn(`Account sync: ${(err as Error).message}`))) {
+          output.info('Applied account changes synced from another machine');
+        }
         const state = await switcher.state();
         lastState = state;
         privateOn = privateHistory.supported && (await privateHistory.status()) === 'on';
@@ -147,6 +155,12 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   async function onSidebarMessage(m: SidebarMessage): Promise<void> {
+    // Contas remotas (outra máquina) não estão no cofre local: vão direto com o id.
+    if (m.type === 'loginRemote' || m.type === 'remoteActions') {
+      await vscode.commands.executeCommand(m.type === 'loginRemote' ? 'tagTeam.loginRemote' : 'tagTeam.remoteActions', { id: m.id });
+      render();
+      return;
+    }
     const account = 'id' in m ? vault.find(m.id) : undefined;
     const commands: Record<string, [string, unknown?]> = {
       switch: ['tagTeam.switchTo', account],

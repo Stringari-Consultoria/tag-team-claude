@@ -180,7 +180,7 @@ button:focus-visible,
 
 .fill {
   height: 100%;
-  width: var(--pct);
+  width: var(--pct, 0%);
   border-radius: inherit;
   background: var(--ok);
   transition: width 400ms ease;
@@ -440,3 +440,10 @@ svg { width: 16px; height: 16px; fill: currentColor; flex: none; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Espaçamentos fixos (a CSP do webview não permite style="" inline). */
+.mt-10 { margin-top: 10px; }
+.mt-12 { margin-top: 12px; }
+.mt-14 { margin-top: 14px; }
+.section-title.first { margin-top: 0; }
+.section-label { flex: 1; margin-left: 6px; }

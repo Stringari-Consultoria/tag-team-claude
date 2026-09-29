@@ -79,7 +79,7 @@
   }
 
   function avatar(a, dot) {
-    return `<div class="avatar" style="--hue:${Number(a.hue) || 0}" aria-hidden="true">${esc(a.initials)}${dot ? `<span class="dot ${dot}"></span>` : ''}</div>`;
+    return `<div class="avatar" data-hue="${Number(a.hue) || 0}" aria-hidden="true">${esc(a.initials)}${dot ? `<span class="dot ${dot}"></span>` : ''}</div>`;
   }
 
   function meter(u, now, compact) {
@@ -93,7 +93,7 @@
     const label = compact ? (u.key === 'fiveHour' ? tr('fiveHourShort') : u.key === 'sevenDay' ? tr('weekShort') : full) : full;
     return `<div class="meter" role="meter" aria-label="${full}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">
       <div class="meter-top"><span>${label}</span><span class="pct ${u.reset ? '' : u.level}">${u.reset ? '—' : pct + '%'}</span></div>
-      <div class="track"><div class="fill ${u.level}" style="--pct:${pct}%"></div></div>
+      <div class="track"><div class="fill ${u.level}" data-pct="${pct}"></div></div>
       ${sub ? `<div class="meter-sub">${sub}</div>` : ''}
     </div>`;
   }
@@ -147,9 +147,9 @@
     let foot;
     if (a.unsaved) {
       foot = `<div class="foot"><span class="warn">${tr('notSaved')}</span></div>
-         <div style="margin-top:10px"><button class="btn block" data-action="saveCurrent">${ICONS.save}${tr('saveThis')}</button></div>`;
+         <div class="mt-10"><button class="btn block" data-action="saveCurrent">${ICONS.save}${tr('saveThis')}</button></div>`;
     } else if (locked) {
-      foot = `<div style="margin-top:12px"><button class="btn block" data-action="unlock">${ICONS.lock}${tr('unlock')}</button></div>`;
+      foot = `<div class="mt-12"><button class="btn block" data-action="unlock">${ICONS.lock}${tr('unlock')}</button></div>`;
     } else {
       foot = `${activityChart(a, now)}<div class="foot">${expiryLine(a, now)}${a.usageFetchedAt ? `<span>${tr('usageRead', age(a.usageFetchedAt, now))}</span>` : ''}</div>`;
     }
@@ -249,11 +249,29 @@
   function remoteSection() {
     const remote = model.remote || [];
     if (!remote.length) return '';
-    return `<div class="section-title" title="${tr('remoteHint')}">${ICONS.cloud}<span style="flex:1;margin-left:6px">${tr('remoteTitle')}</span><span>${remote.length}</span></div>
+    return `<div class="section-title" title="${tr('remoteHint')}">${ICONS.cloud}<span class="section-label">${tr('remoteTitle')}</span><span>${remote.length}</span></div>
       <div class="stack">${remote.map(remoteCard).join('')}</div>`;
   }
 
+  /**
+   * A CSP do webview (sem 'unsafe-inline') descarta estilos inline no HTML: valores dinâmicos vão em
+   * data-* e são aplicados aqui via CSSOM, que a CSP permite.
+   */
+  function applyDynamicStyles() {
+    app.querySelectorAll('[data-pct]').forEach((el) => {
+      /** @type {HTMLElement} */ (el).style.setProperty('--pct', `${Math.max(0, Math.min(100, Number(el.getAttribute('data-pct')) || 0))}%`);
+    });
+    app.querySelectorAll('[data-hue]').forEach((el) => {
+      /** @type {HTMLElement} */ (el).style.setProperty('--hue', String(Number(el.getAttribute('data-hue')) || 0));
+    });
+  }
+
   function render() {
+    renderHtml();
+    applyDynamicStyles();
+  }
+
+  function renderHtml() {
     if (!model) return;
     const now = Date.now();
     const { active, others } = model;
@@ -270,10 +288,10 @@
       : '';
     app.innerHTML = `
       ${banner(model.banner)}${loggedOut}
-      ${active ? `<div class="section-title" style="margin-top:0">${tr('inUse')}${privacy}</div>${activeCard(active, now)}` : ''}
+      ${active ? `<div class="section-title first">${tr('inUse')}${privacy}</div>${activeCard(active, now)}` : ''}
       ${others.length ? `<div class="section-title">${active ? tr('otherAccounts') : tr('accounts')} <span>${others.length}</span></div><div class="stack">${others.map((a) => otherCard(a, now)).join('')}</div>` : ''}
       ${remoteSection()}
-      <div style="margin-top:14px"><button class="btn block secondary" data-action="add">${ICONS.plus}${tr('addAccount')}</button></div>
+      <div class="mt-14"><button class="btn block secondary" data-action="add">${ICONS.plus}${tr('addAccount')}</button></div>
       <div class="hint">
         <button class="btn ghost" data-action="refresh">${ICONS.refresh} ${tr('refresh')}</button>
         <button class="btn ghost" data-action="closeSessions">${ICONS.stop} ${tr('closeSessions')}</button>

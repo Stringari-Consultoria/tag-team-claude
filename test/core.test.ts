@@ -1150,3 +1150,11 @@ describe('contagem regressiva', () => {
     expect(countdownText((3 * 1440 + 9 * 60 + 30) * M, 0)).toBe('3d 9h');
   });
 });
+
+describe('painel (webview)', () => {
+  it('não usa style="" inline, que a CSP do webview descarta', () => {
+    const js = require('fs').readFileSync(path.join(__dirname, '..', 'media', 'sidebar.js'), 'utf8') as string;
+    expect(js).not.toMatch(/style="/);
+    expect(js).toContain("setProperty('--pct'");
+  });
+});

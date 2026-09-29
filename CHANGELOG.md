@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.10.1
+- **Fix:** usage bars in the sidebar were always full, and avatars had no color. The webview's Content Security Policy drops inline `style` attributes, so the bar width and avatar hue are now applied from script.
+
 ## 0.10.0
 - **Sync across your machines (Settings Sync):** the account list (nickname, email, owner and PIN hash) and project preferences now sync. Tokens never sync, because refresh tokens rotate and a shared copy would log both machines out. Each machine logs in to an account once.
 - **Log in on this machine:** accounts saved on another machine show up in the sidebar and in the account picker. After signing in, their nickname, owner and PIN are applied automatically.

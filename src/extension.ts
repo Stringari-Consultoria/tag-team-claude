@@ -4,6 +4,7 @@ import { ActivityLog } from './core/activity';
 import { resetReminderAt, suggestAlternative, thresholdAlerts } from './core/alerts';
 import { ClaudeFileFormatError, readClaudeUsageCache } from './core/claudeFiles';
 import { createCredentialStore } from './core/credentialStore';
+import { refreshLockInfo, withClaudeRefreshLock } from './core/claudeLock';
 import { runDiagnostics } from './core/diagnostics';
 import { withFileLock } from './core/fileLock';
 import { KeepAlive } from './core/keepAlive';
@@ -56,7 +57,15 @@ export function activate(context: vscode.ExtensionContext): void {
   context.globalState.setKeysForSync([SYNC_ACCOUNTS_KEY, PROJECTS_KEY]);
   const directory = new AccountDirectory(context.globalState, () => config().get<boolean>('sync.enabled', true));
   const vault = new Vault(context.secrets, context.globalState, directory);
-  const switcher = new Switcher(paths, vault, { credentials: createCredentialStore(paths), identify: createProfileIdentifier() });
+  const tokenRefresher = createTokenRefresher();
+  const switcher = new Switcher(paths, vault, {
+    credentials: createCredentialStore(paths),
+    identify: createProfileIdentifier(),
+    // Troca com a trava do Claude Code, e renova antes o token vencido da conta de destino
+    // (mesmo endpoint da renovação automática; só com ela ligada).
+    refreshLock: (fn) => withClaudeRefreshLock(paths.configDir, fn),
+    refreshBeforeSwitch: () => (config().get<boolean>('keepAlive.enabled', false) ? tokenRefresher : undefined),
+  });
   const usageCache = new UsageCache(context.globalState);
   const usage = new UsageService(vault, usageCache, createUsageFetcher(), { readClaudeCache: () => readClaudeUsageCache(paths) });
   const activity = new ActivityLog(context.globalState);
@@ -65,7 +74,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const privateHistory = new PrivateHistory(paths.configDir);
   // globalStorageUri é compartilhado entre as janelas do VS Code: serve de trava entre elas.
   const lockFile = path.join(context.globalStorageUri.fsPath, 'keepalive.lock');
-  const keepAlive = new KeepAlive(switcher, vault, createTokenRefresher(), {
+  const keepAlive = new KeepAlive(switcher, vault, tokenRefresher, {
     renewBeforeMs: () => config().get<number>('keepAlive.renewDaysBefore', 7) * DAY_MS,
     lock: (fn) => withFileLock(lockFile, fn),
   });
@@ -111,6 +120,7 @@ export function activate(context: vscode.ExtensionContext): void {
     log: (message) => output.info(message),
     showLog: () => output.show(),
     diagnostics: () => diagnosticsReport(),
+    configDir: paths.configDir,
     async refresh(force = false) {
       try {
         if (await vault.applyDirectory().catch((err) => void output.warn(`Account sync: ${(err as Error).message}`))) {
@@ -447,6 +457,7 @@ export function activate(context: vscode.ExtensionContext): void {
       openSessions: (await findClaudeProcesses()).length,
       settings: Object.fromEntries(keys.map((k) => [k, config().get(k)])),
       privateHistory: privateHistory.supported ? await privateHistory.status() : 'unsupported',
+      refreshLock: await refreshLockInfo(paths.configDir),
     });
     return markdown;
   }

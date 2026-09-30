@@ -39,6 +39,8 @@ export interface DiagnosticsInput {
   openSessions: number;
   settings: Record<string, unknown>;
   privateHistory: string;
+  /** Trava de renovação do Claude Code (`.oauth_refresh.lock`). */
+  refreshLock?: { exists: boolean; ageMs?: number };
 }
 
 /** Checks rendered as a Markdown report (in English, for issues), with no tokens and masked emails. */
@@ -72,6 +74,18 @@ export async function runDiagnostics(input: DiagnosticsInput): Promise<{ checks:
   add('Open sessions', true, String(input.openSessions));
   add('Saved accounts', true, String(input.savedAccounts));
   add('Private history', true, input.privateHistory);
+  if (input.refreshLock) {
+    const age = Math.round((input.refreshLock.ageMs ?? 0) / 1000);
+    add(
+      'Claude Code refresh lock',
+      !input.refreshLock.exists ? true : age > 60 ? false : 'warn',
+      !input.refreshLock.exists
+        ? 'free'
+        : age > 60
+          ? `stuck for ${age}s (a session exited mid-refresh); run "Tag Team: Release Claude Login Lock"`
+          : `held, updated ${age}s ago (a session is refreshing)`,
+    );
+  }
 
   const icon = (ok: DiagnosticCheck['ok']) => (ok === true ? '✅' : ok === 'warn' ? '⚠️' : '❌');
   const markdown = [

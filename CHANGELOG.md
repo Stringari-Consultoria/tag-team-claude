@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.2
+- **Fix:** after switching accounts, Claude Code could fail with "Failed to refresh OAuth token: another Claude Code process is refreshing it". Three changes:
+  - Tag Team now switches while holding Claude Code's own refresh lock (`.oauth_refresh.lock`), briefly, so no session refreshes in the middle of a switch and a switch never happens mid-refresh.
+  - With keep-alive on, the target account's expired access token is renewed before switching, so open sessions don't all race to refresh it.
+  - After **Close Claude Code Sessions**, a lock left behind by a session killed mid-refresh is removed. In Flatpak VS Code, Claude Code can't prove the holder is gone, so such a lock blocked refreshes for up to a minute.
+- New command **Release Claude Login Lock**, and the lock state is now included in **Diagnostics**.
+
 ## 0.10.1
 - **Fix:** usage bars in the sidebar were always full, and avatars had no color. The webview's Content Security Policy drops inline `style` attributes, so the bar width and avatar hue are now applied from script.
 

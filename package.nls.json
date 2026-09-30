@@ -44,7 +44,7 @@
   "cfg.notifyReset": "Notify when the 5-hour window frees up after getting close to the limit.",
   "cfg.preferred": "Account (email) this project prefers. Set it in **Workspace** settings, or run **Tag Team: Use an Account in This Project**.",
   "cfg.private": "Read-only indicator. Use **Tag Team: Turn On Private History per Account** to change it: conversations, prompt history, checkpoints, plans and todos become separate per account.",
-  "cfg.keepalive": "**Experimental.** Renew idle accounts' logins before they expire, using Claude Code's own OAuth endpoint and client ID. The active account is always renewed by Claude Code itself.\n\nThis is not an official or documented API, and Anthropic may consider this use unauthorized. Enable at your own risk.",
+  "cfg.keepalive": "**Experimental.** Renew idle accounts' logins before they expire, using Claude Code's own OAuth endpoint and client ID. The active account is always renewed by Claude Code itself. When switching, it also renews the target account's expired access token first, so open sessions don't all race to refresh it.\n\nThis is not an official or documented API, and Anthropic may consider this use unauthorized. Enable at your own risk.",
   "cfg.renewDays": "How many days before expiry to renew an idle account.",
   "wt.title": "Get started with Tag Team",
   "wt.desc": "Share one machine, keep separate Claude Code logins.",
@@ -84,5 +84,6 @@
   "cfg.projects.depth": "How many folder levels \"Open Project…\" searches below each projects folder.",
   "cfg.sync": "Sync the account list (nickname, email, owner and PIN hash) and project preferences across your machines with **Settings Sync**. Tokens never sync: each machine logs in to an account once.",
   "cmd.loginRemote": "Log In on This Machine",
-  "cmd.remoteActions": "Synced Account Actions"
+  "cmd.remoteActions": "Synced Account Actions",
+  "cmd.releaseRefreshLock": "Release Claude Login Lock"
 }

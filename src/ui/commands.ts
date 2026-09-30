@@ -2,7 +2,8 @@ import * as vscode from 'vscode';
 import type { KeepAlive } from '../core/keepAlive';
 import { MIN_PIN_LENGTH } from '../core/pin';
 import type { PrivateHistory } from '../core/privateHistory';
-import { findClaudeProcesses, terminateClaudeProcesses } from '../core/processGuard';
+import { clearRefreshLock, LOCK_STALE_MS, refreshLockInfo } from '../core/claudeLock';
+import { findClaudeProcesses, terminateClaudeProcesses, type ClaudeProcess } from '../core/processGuard';
 import type { ActiveState, Switcher } from '../core/switcher';
 import { accountId, defaultLabel, tokenHealth, type AccountMeta, type Vault } from '../core/vault';
 import { accountLabel, describeAccount, formatDate } from './format';
@@ -22,6 +23,8 @@ export interface CommandContext {
   loginInProgress: boolean;
   /** Gera o relatório de diagnóstico. */
   diagnostics(): Promise<string>;
+  /** Pasta de config do Claude Code (onde fica a trava de renovação). */
+  configDir: string;
 }
 
 interface AccountPick extends vscode.QuickPickItem {
@@ -64,6 +67,41 @@ function askLabel(email: string, value: string): Thenable<string | undefined> {
 
 export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
   const { switcher, vault } = ctx;
+
+  /**
+   * Encerra sessões e, se não sobrou nenhuma, remove a trava de renovação que uma delas pode ter
+   * deixado presa no meio de uma renovação (senão o Claude Code fica ~1 min sem conseguir renovar).
+   */
+  async function closeSessions(processes: ClaudeProcess[]): Promise<number> {
+    const closed = await terminateClaudeProcesses(processes);
+    await new Promise((r) => setTimeout(r, 1500));
+    if ((await findClaudeProcesses()).length === 0 && (await clearRefreshLock(ctx.configDir))) {
+      ctx.log('Removed the Claude Code refresh lock left by a closed session');
+    }
+    return closed;
+  }
+
+  async function releaseRefreshLock(): Promise<void> {
+    const info = await refreshLockInfo(ctx.configDir);
+    if (!info.exists) {
+      vscode.window.showInformationMessage(vscode.l10n.t('The Claude Code login lock is free; nothing to do.'));
+      return;
+    }
+    const seconds = Math.round((info.ageMs ?? 0) / 1000);
+    const alive = (await findClaudeProcesses()).length;
+    if ((info.ageMs ?? 0) <= LOCK_STALE_MS && alive > 0) {
+      const force = vscode.l10n.t('Release anyway');
+      const choice = await vscode.window.showWarningMessage(
+        vscode.l10n.t('A Claude Code session updated the login lock {0}s ago, so it is probably refreshing right now.', seconds),
+        { modal: true, detail: vscode.l10n.t('Releasing it while a refresh is in progress can make two sessions use the same refresh token. Wait a few seconds and try again, or close the sessions first.') },
+        force,
+      );
+      if (!choice) return;
+    }
+    await clearRefreshLock(ctx.configDir);
+    ctx.log(`Released the Claude Code refresh lock (age ${seconds}s, ${alive} session(s) open)`);
+    vscode.window.showInformationMessage(vscode.l10n.t('Claude Code login lock released. Retry in Claude Code.'));
+  }
 
   /** Conta vinda do painel lateral (argumento do comando) ou escolhida numa lista. */
   async function pickAccount(placeHolder: string, arg?: AccountMeta): Promise<AccountMeta | undefined> {
@@ -181,7 +219,7 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     const after = await confirmOpenSessions(processes.length, privateOn);
     if (!after) return;
     if (after === 'terminate') {
-      const closed = await terminateClaudeProcesses(processes);
+      const closed = await closeSessions(processes);
       ctx.log(`Closed ${closed} Claude Code session(s) before switching`);
     }
     const meta = await vscode.window.withProgress(
@@ -207,7 +245,7 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
       reloadNow,
     );
     if (choice === reloadNow) await vscode.commands.executeCommand('workbench.action.reloadWindow');
-    if (choice === closeNow) await terminateClaudeProcesses(processes);
+    if (choice === closeNow) await closeSessions(processes);
   }
 
   async function switchAccount(): Promise<void> {
@@ -553,7 +591,7 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
       closeLabel,
     );
     if (!choice) return;
-    const closed = await terminateClaudeProcesses(processes);
+    const closed = await closeSessions(processes);
     ctx.log(`Closed ${closed} Claude Code session(s)`);
     vscode.window.setStatusBarMessage(`$(check) ${vscode.l10n.t('{0} session(s) closed', closed)}`, 5000);
   }
@@ -631,7 +669,7 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
       enable,
     );
     if (!choice) return;
-    if (processes.length) await terminateClaudeProcesses(processes);
+    if (processes.length) await closeSessions(processes);
     await ph.enable(state.meta.id);
     await config().update('privateHistory.enabled', true, vscode.ConfigurationTarget.Global);
     ctx.log(`Private history enabled; current history assigned to "${state.meta.label}"`);
@@ -662,7 +700,7 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     );
     if (!choice) return;
     const processes = await findClaudeProcesses();
-    if (processes.length) await terminateClaudeProcesses(processes);
+    if (processes.length) await closeSessions(processes);
     await ph.disable(owner);
     await config().update('privateHistory.enabled', false, vscode.ConfigurationTarget.Global);
     ctx.log(`Private history disabled; "${meta?.label ?? owner}" history restored`);
@@ -762,6 +800,7 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     vscode.commands.registerCommand('tagTeam.lock', guarded(lockNow)),
     vscode.commands.registerCommand('tagTeam.unlock', guarded(unlockCommand)),
     vscode.commands.registerCommand('tagTeam.terminateSessions', guarded(terminateSessions)),
+    vscode.commands.registerCommand('tagTeam.releaseRefreshLock', guarded(releaseRefreshLock)),
     vscode.commands.registerCommand('tagTeam.setProjectAccount', guarded(setProjectAccount)),
     vscode.commands.registerCommand('tagTeam.clearProjectAccount', guarded(clearProjectAccount)),
     vscode.commands.registerCommand('tagTeam.enablePrivateHistory', guarded(enablePrivateHistory)),

@@ -16,12 +16,13 @@ import { redactEmail } from '../src/core/diagnostics';
 import { gitBranch, listFolders, ProjectStore, scanProjects } from '../src/core/projects';
 import { AccountDirectory, SYNC_ACCOUNTS_KEY } from '../src/core/accountSync';
 import { countdownText } from '../src/core/time';
+import { ClaudeLockBusyError, clearRefreshLock, refreshLockInfo, refreshLockPath, withClaudeRefreshLock } from '../src/core/claudeLock';
 import { buildViewModel, hueOf, initialsOf, usageLevel } from '../src/ui/viewModel';
 import { resolveClaudePaths, type ClaudePaths } from '../src/core/paths';
 import { fromProc, parsePs, parseTasklist } from '../src/core/processGuard';
 import { createCredentialStore, FallbackCredentialStore, FileCredentialStore, KeychainCredentialStore, keychainServiceName, type CommandRunner } from '../src/core/credentialStore';
 import type { TokenOwner } from '../src/core/profile';
-import { InconsistentLoginError, Switcher } from '../src/core/switcher';
+import { InconsistentLoginError, Switcher, TargetLoginRejectedError } from '../src/core/switcher';
 import { EXPIRING_WINDOW_MS, tokenHealth, Vault, type AccountMeta, type KeyValueStore, type SecretStore } from '../src/core/vault';
 
 function memorySecrets(): SecretStore & { data: Map<string, string> } {
@@ -1156,5 +1157,111 @@ describe('painel (webview)', () => {
     const js = require('fs').readFileSync(path.join(__dirname, '..', 'media', 'sidebar.js'), 'utf8') as string;
     expect(js).not.toMatch(/style="/);
     expect(js).toContain("setProperty('--pct'");
+  });
+});
+
+describe('trava de renovação do Claude Code', () => {
+  it('segura durante a operação e solta no fim', async () => {
+    const lock = refreshLockPath(paths.configDir);
+    let seenInside = false;
+    await withClaudeRefreshLock(paths.configDir, async () => {
+      seenInside = (await fs.stat(lock)).isDirectory();
+    });
+    expect(seenInside).toBe(true);
+    await expect(fs.stat(lock)).rejects.toThrow();
+  });
+
+  it('espera uma trava viva e desiste no tempo limite; descarta uma abandonada', async () => {
+    const lock = refreshLockPath(paths.configDir);
+    await fs.mkdir(lock, { recursive: true });
+    await expect(withClaudeRefreshLock(paths.configDir, async () => 'x', { timeoutMs: 300, pollMs: 50 })).rejects.toThrow(ClaudeLockBusyError);
+
+    const old = new Date(Date.now() - 2 * 60_000);
+    await fs.utimes(lock, old, old);
+    expect(await withClaudeRefreshLock(paths.configDir, async () => 'ok', { timeoutMs: 300, pollMs: 50 })).toBe('ok');
+  });
+
+  it('libera quando a outra sessão solta a trava', async () => {
+    const lock = refreshLockPath(paths.configDir);
+    await fs.mkdir(lock, { recursive: true });
+    setTimeout(() => void fs.rm(lock, { recursive: true, force: true }), 150);
+    expect(await withClaudeRefreshLock(paths.configDir, async () => 'ok', { timeoutMs: 2000, pollMs: 50 })).toBe('ok');
+  });
+
+  it('informa idade e limpa a trava (e a antiga)', async () => {
+    expect(await refreshLockInfo(paths.configDir)).toEqual({ exists: false });
+    await fs.mkdir(refreshLockPath(paths.configDir), { recursive: true });
+    await fs.mkdir(`${paths.configDir}.lock`, { recursive: true });
+    expect((await refreshLockInfo(paths.configDir)).exists).toBe(true);
+    expect(await clearRefreshLock(paths.configDir)).toBe(true);
+    expect(await refreshLockInfo(paths.configDir)).toEqual({ exists: false });
+    await expect(fs.stat(`${paths.configDir}.lock`)).rejects.toThrow();
+  });
+});
+
+describe('troca com trava e token de destino renovado', () => {
+  async function setup(refresh?: RefreshTokens) {
+    const vault = new Vault(memorySecrets(), memoryState());
+    const locked: boolean[] = [];
+    const switcher = new Switcher(paths, vault, {
+      refreshLock: async (fn) => {
+        locked.push(true);
+        return withClaudeRefreshLock(paths.configDir, fn);
+      },
+      refreshBeforeSwitch: () => refresh,
+    });
+    await login('b', 'org-b');
+    const b = await switcher.saveActive();
+    await login('a', 'org-a');
+    const a = await switcher.saveActive();
+    return { vault, switcher, a: a!, b: b!, locked };
+  }
+  const expireB = async (vault: Vault, id: string) => {
+    const s = (await vault.load(id))!;
+    s.credentials.claudeAiOauth.expiresAt = Date.now() - 1000;
+    await vault.save(s);
+  };
+
+  it('troca dentro da trava do Claude Code', async () => {
+    const { switcher, b, locked } = await setup();
+    await switcher.switchTo(b.id);
+    expect(locked).toEqual([true]);
+    await expect(fs.stat(refreshLockPath(paths.configDir))).rejects.toThrow();
+  });
+
+  it('renova o access token vencido da conta de destino antes de trocar', async () => {
+    const calls: string[] = [];
+    const { vault, switcher, b } = await setup(async (c) => {
+      calls.push(c.claudeAiOauth.refreshToken);
+      return { kind: 'ok', credentials: { ...c, claudeAiOauth: { ...c.claudeAiOauth, accessToken: 'access-b-new', refreshToken: 'refresh-b-new', expiresAt: Date.now() + 3600_000 } } };
+    });
+    await expireB(vault, b.id);
+    await switcher.switchTo(b.id);
+    expect(calls).toEqual(['refresh-b']);
+    expect((await readCredentials(paths))!.claudeAiOauth.accessToken).toBe('access-b-new');
+    expect((await vault.load(b.id))!.credentials.claudeAiOauth.refreshToken).toBe('refresh-b-new');
+  });
+
+  it('token ainda válido não é renovado', async () => {
+    const calls: string[] = [];
+    const { vault, switcher, b } = await setup(async (c) => (calls.push('x'), { kind: 'ok', credentials: c }));
+    const s = (await vault.load(b.id))!;
+    s.credentials.claudeAiOauth.expiresAt = Date.now() + 3600_000;
+    await vault.save(s);
+    await switcher.switchTo(b.id);
+    expect(calls).toEqual([]);
+  });
+
+  it('login recusado aborta a troca sem mexer nos arquivos; sem rede, troca com o token antigo', async () => {
+    const rejected = await setup(async () => ({ kind: 'invalid', status: 400 }));
+    await expireB(rejected.vault, rejected.b.id);
+    await expect(rejected.switcher.switchTo(rejected.b.id)).rejects.toThrow(TargetLoginRejectedError);
+    expect((await readCredentials(paths))!.claudeAiOauth.accessToken).toBe('access-a');
+    expect(rejected.vault.find(rejected.b.id)!.needsLogin).toBe(true);
+
+    const offline = await setup(async () => ({ kind: 'error', message: 'offline' }));
+    await expireB(offline.vault, offline.b.id);
+    await offline.switcher.switchTo(offline.b.id);
+    expect((await readCredentials(paths))!.claudeAiOauth.accessToken).toBe('access-b');
   });
 });

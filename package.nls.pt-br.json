@@ -44,7 +44,7 @@
   "cfg.notifyReset": "Avisa quando a janela de 5h libera depois de chegar perto do limite.",
   "cfg.preferred": "Conta (email) que este projeto prefere. Defina nas configurações do **Workspace** ou rode **Tag Team: Usar uma conta neste projeto**.",
   "cfg.private": "Indicador (não edite à mão). Use **Tag Team: Ligar histórico privado por conta**: conversas, histórico de prompts, checkpoints, planos e tarefas ficam separados por conta.",
-  "cfg.keepalive": "**Experimental.** Renova o login de contas paradas antes que expire, usando o endpoint OAuth e o `client_id` do próprio Claude Code. A conta ativa é sempre renovada pelo Claude Code.\n\nNão é uma API oficial nem documentada, e a Anthropic pode considerar esse uso não autorizado. Ligue por sua conta e risco.",
+  "cfg.keepalive": "**Experimental.** Renova o login de contas paradas antes que expire, usando o endpoint OAuth e o `client_id` do próprio Claude Code. A conta ativa é sempre renovada pelo Claude Code. Na troca, também renova antes o access token vencido da conta de destino, para as sessões abertas não disputarem a renovação.\n\nNão é uma API oficial nem documentada, e a Anthropic pode considerar esse uso não autorizado. Ligue por sua conta e risco.",
   "cfg.renewDays": "Quantos dias antes da expiração renovar uma conta parada.",
   "wt.title": "Primeiros passos com o Tag Team",
   "wt.desc": "Uma máquina, logins separados do Claude Code.",
@@ -84,5 +84,6 @@
   "cfg.projects.depth": "Quantos níveis de pastas o \"Abrir projeto…\" procura abaixo de cada pasta de projetos.",
   "cfg.sync": "Sincroniza a lista de contas (apelido, email, dono e hash do PIN) e as preferências de projetos entre as suas máquinas pelo **Settings Sync**. Tokens nunca sincronizam: cada máquina faz login uma vez em cada conta.",
   "cmd.loginRemote": "Entrar nesta máquina",
-  "cmd.remoteActions": "Ações da conta sincronizada"
+  "cmd.remoteActions": "Ações da conta sincronizada",
+  "cmd.releaseRefreshLock": "Liberar trava de login do Claude"
 }

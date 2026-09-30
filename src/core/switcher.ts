@@ -2,6 +2,7 @@ import { patchOauthAccount, readOauthAccount, type CredentialsFile, type OauthAc
 import { FileCredentialStore, type CredentialStore } from './credentialStore';
 import type { ClaudePaths } from './paths';
 import type { IdentifyTokenOwner, TokenOwner } from './profile';
+import type { RefreshTokens } from './tokenRefresh';
 import { accountId, type AccountMeta, type AccountSnapshot, type Vault } from './vault';
 
 export class AccountNotFoundError extends Error {}
@@ -33,12 +34,29 @@ export interface SwitcherOptions {
   credentials?: CredentialStore;
   /** Descobre o dono de um token (API de perfil); sem ele, contas da mesma organização não se distinguem. */
   identify?: IdentifyTokenOwner;
+  /**
+   * Executa a troca segurando a trava de renovação do Claude Code (`.oauth_refresh.lock`), para
+   * nenhuma sessão renovar no meio da troca. Padrão: sem trava.
+   */
+  refreshLock?: <T>(fn: () => Promise<T>) => Promise<T>;
+  /**
+   * Renovador usado antes da troca quando o access token da conta de destino venceu (ou vai vencer),
+   * para as sessões abertas não disputarem a renovação logo depois. undefined = não renovar.
+   */
+  refreshBeforeSwitch?: () => RefreshTokens | undefined;
 }
+
+/** Access token vencendo em menos que isso é renovado antes da troca. */
+const PRE_SWITCH_REFRESH_MARGIN_MS = 5 * 60 * 1000;
+
+export class TargetLoginRejectedError extends Error {}
 
 export class Switcher {
   private queue: Promise<unknown> = Promise.resolve();
   readonly credentials: CredentialStore;
   private readonly identify?: IdentifyTokenOwner;
+  private readonly refreshLock: <T>(fn: () => Promise<T>) => Promise<T>;
+  private readonly refreshBeforeSwitch?: () => RefreshTokens | undefined;
 
   constructor(
     private readonly paths: ClaudePaths,
@@ -47,6 +65,8 @@ export class Switcher {
   ) {
     this.credentials = options.credentials ?? new FileCredentialStore(paths);
     this.identify = options.identify;
+    this.refreshLock = options.refreshLock ?? ((fn) => fn());
+    this.refreshBeforeSwitch = options.refreshBeforeSwitch;
   }
 
   async activeId(): Promise<string | undefined> {
@@ -73,28 +93,57 @@ export class Switcher {
 
   switchTo(id: string): Promise<AccountMeta> {
     return this.serialize(async () => {
-      const target = await this.vault.load(id);
-      const meta = this.vault.find(id);
-      if (!target || !meta) throw new AccountNotFoundError(`Conta ${id} não está salva`);
+      if (!(await this.vault.load(id)) || !this.vault.find(id)) throw new AccountNotFoundError(`Conta ${id} não está salva`);
+      // Rede fora da trava: as sessões do Claude esperam só ~7 s por ela antes de desistirem.
+      let before = await this.reconcile();
+      const target = await this.freshTarget(id);
+      // Com a trava do Claude Code: nenhuma sessão renova (nem grava tokens) enquanto os arquivos trocam.
+      return this.refreshLock(async () => {
+        const previousCredentials = await this.credentials.read();
+        // Uma sessão renovou entre a leitura e a trava: guarda o token novo da conta que está saindo.
+        if (before.kind === 'ok' && previousCredentials && !sameTokens(previousCredentials, before.snapshot.credentials)) {
+          before = await this.reconcile();
+        }
+        const meta = this.vault.find(id)!;
 
-      // Guarda o token mais recente da conta que está saindo (o Claude Code rotaciona o refresh token).
-      const before = await this.reconcile();
-      const previousCredentials = await this.credentials.read();
-
-      await this.credentials.write(target.credentials);
-      try {
-        await patchOauthAccount(this.paths, target.oauthAccount);
-      } catch (err) {
-        // Não deixa tokens de uma conta com o perfil de outra.
-        if (previousCredentials) await this.credentials.write(previousCredentials);
-        else await this.credentials.clear();
-        throw err;
-      }
-      const leftId = before.kind === 'ok' || before.kind === 'locked' ? before.meta.id : undefined;
-      if (leftId && leftId !== id) await this.vault.setPreviousId(leftId);
-      await this.vault.setLockedId(undefined);
-      return meta;
+        await this.credentials.write(target.credentials);
+        try {
+          await patchOauthAccount(this.paths, target.oauthAccount);
+        } catch (err) {
+          // Não deixa tokens de uma conta com o perfil de outra.
+          if (previousCredentials) await this.credentials.write(previousCredentials);
+          else await this.credentials.clear();
+          throw err;
+        }
+        const leftId = before.kind === 'ok' || before.kind === 'locked' ? before.meta.id : undefined;
+        if (leftId && leftId !== id) await this.vault.setPreviousId(leftId);
+        await this.vault.setLockedId(undefined);
+        return meta;
+      });
     });
+  }
+
+  /**
+   * Snapshot da conta de destino, com o access token renovado se já venceu ou está para vencer:
+   * senão, logo depois da troca, todas as sessões abertas tentariam renovar ao mesmo tempo.
+   * Falha de rede segue com o token antigo; refresh token recusado aborta a troca.
+   */
+  private async freshTarget(id: string): Promise<AccountSnapshot> {
+    const target = (await this.vault.load(id))!;
+    const refresh = this.refreshBeforeSwitch?.();
+    const expiresAt = target.credentials.claudeAiOauth.expiresAt;
+    if (!refresh || expiresAt === undefined || expiresAt - Date.now() > PRE_SWITCH_REFRESH_MARGIN_MS) return target;
+    const result = await refresh(target.credentials);
+    if (result.kind === 'ok') {
+      const renewed = { credentials: result.credentials, oauthAccount: target.oauthAccount };
+      await this.vault.save(renewed);
+      return renewed;
+    }
+    if (result.kind === 'invalid') {
+      await this.vault.updateMeta(id, { needsLogin: true });
+      throw new TargetLoginRejectedError(`O servidor recusou o login salvo de "${this.vault.find(id)?.label ?? id}"; faça login de novo com essa conta.`);
+    }
+    return target;
   }
 
   /**

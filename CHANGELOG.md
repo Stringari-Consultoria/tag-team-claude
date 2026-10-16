@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.4
+- **Persistent log:** Tag Team now keeps a log file that survives VS Code restarts (`tag-team.log` in its global storage, rotated at 1 MB). Emails are masked, and anything that looks like a token is removed before writing. It records:
+  - login state changes (active, swapped, locked, logged out);
+  - each switch, including the wait for Claude Code's refresh lock and the pre-switch token renewal;
+  - usage API failures, with the HTTP status;
+  - Claude Code version changes;
+  - for format errors, the file's structure (field names and types, never values).
+- **Diagnostics** now includes the last 60 log events. New command **Open Full Log**.
+
 ## 0.10.3
 - **Fix for Claude Code 2.1.299+:** Tag Team could stop switching with "The Claude Code login format looks different". Three changes:
   - On macOS, the Keychain item can now come back from `security` hex-encoded, which happens when the stored data has non-printable characters. It is decoded.

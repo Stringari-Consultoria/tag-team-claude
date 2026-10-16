@@ -16,6 +16,7 @@ import { redactEmail } from '../src/core/diagnostics';
 import { gitBranch, listFolders, ProjectStore, scanProjects } from '../src/core/projects';
 import { AccountDirectory, SYNC_ACCOUNTS_KEY } from '../src/core/accountSync';
 import { countdownText } from '../src/core/time';
+import { describeShape, EventLog, sanitizeLogLine } from '../src/core/eventLog';
 import { ClaudeLockBusyError, clearRefreshLock, refreshLockInfo, refreshLockPath, withClaudeRefreshLock } from '../src/core/claudeLock';
 import { buildViewModel, hueOf, initialsOf, usageLevel } from '../src/ui/viewModel';
 import { resolveClaudePaths, type ClaudePaths } from '../src/core/paths';
@@ -1330,5 +1331,39 @@ describe('Keychain do macOS (Claude Code 2.1.299+)', () => {
     expect(decodeKeychainValue('{"a":1}')).toEqual({ a: 1 });
     expect(decodeKeychainValue('zz')).toBeUndefined();
     expect(describeValueShape('7b7d')).toBe('4 chars, hex');
+  });
+});
+
+describe('log persistente', () => {
+  it('mascara emails, tokens e sequências longas que parecem segredo', () => {
+    const line = sanitizeLogLine('switched to gabriel@empresa.com with sk-ant-oat01-abcDEF_123 and c2VjcmV0LXRva2VuLWRvLWNsYXVkZS1jb20tdGFtYW5obw== ok');
+    expect(line).toBe('switched to g•••@empresa.com with [token] and [redacted] ok');
+    expect(sanitizeLogLine('Claude Code extension 2.1.299 (was 2.1.284)')).toBe('Claude Code extension 2.1.299 (was 2.1.284)');
+  });
+
+  it('grava linhas com nível e data, sem quebrar linha', async () => {
+    const log = new EventLog(path.join(home, 'log', 'tag-team.log'), 1_000_000, () => new Date('2026-10-16T12:00:00Z'));
+    await log.write('info', 'Login state: start → active "Gabriel"');
+    await log.write('warn', 'duas\nlinhas');
+    expect(await log.tail(10)).toEqual([
+      '2026-10-16T12:00:00.000Z [info] Login state: start → active "Gabriel"',
+      '2026-10-16T12:00:00.000Z [warn] duas ⏎ linhas',
+    ]);
+  });
+
+  it('roda o arquivo ao passar do limite e o tail junta os dois', async () => {
+    const file = path.join(home, 'log', 'tag-team.log');
+    const log = new EventLog(file, 200);
+    for (let i = 0; i < 12; i++) await log.write('info', `evento ${i}`);
+    expect((await fs.stat(file)).size).toBeLessThanOrEqual(200);
+    await expect(fs.stat(`${file}.1`)).resolves.toBeDefined();
+    const tail = await log.tail(5);
+    expect(tail.map((l) => l.split('] ')[1])).toEqual(['evento 7', 'evento 8', 'evento 9', 'evento 10', 'evento 11']);
+  });
+
+  it('descreve a estrutura sem valores', () => {
+    const shape = describeShape({ claudeAiOauth: { accessToken: 'segredo', expiresAt: 1, scopes: ['a'] }, mcpOAuth: {} });
+    expect(shape).toBe('{claudeAiOauth:{accessToken:string, expiresAt:number, scopes:array(1)}, mcpOAuth:{}}');
+    expect(shape).not.toContain('segredo');
   });
 });

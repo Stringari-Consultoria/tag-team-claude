@@ -33,6 +33,9 @@ describe('Tag Team (e2e)', () => {
     assert.ok(!text.includes('e2e-access-token'), 'report leaked the access token');
     assert.ok(!text.includes('e2e-refresh-token'), 'report leaked the refresh token');
     assert.match(text, /Keyring \(SecretStorage\) \| store\/get\/delete worked/);
+    assert.match(text, /## Recent events/);
+    assert.match(text, /Login state: start →/);
+    assert.ok(!text.includes('e2e@example.com'), 'report leaked an unmasked email');
   });
 });
 

@@ -1,6 +1,7 @@
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
+import { describeShape } from './eventLog';
 import type { ClaudePaths } from './paths';
 
 /** Conteúdo de .credentials.json. Guardamos o objeto inteiro para não perder campos futuros. */
@@ -114,12 +115,12 @@ export async function readCredentials(paths: ClaudePaths): Promise<CredentialsFi
  */
 export function parseCredentials(data: unknown, source: string): CredentialsFile | undefined {
   if (data === undefined) return undefined;
-  if (!isObject(data)) throw new ClaudeFileFormatError(`${source}: expected a JSON object`);
+  if (!isObject(data)) throw new ClaudeFileFormatError(`${source}: expected a JSON object, got ${describeShape(data)}`);
   if (data.claudeAiOauth === undefined || data.claudeAiOauth === null) return undefined;
   if (!isCredentialsFile(data)) {
     const oauth = isObject(data.claudeAiOauth) ? data.claudeAiOauth : {};
     const missing = ['accessToken', 'refreshToken'].filter((k) => typeof oauth[k] !== 'string');
-    throw new ClaudeFileFormatError(`${source}: claudeAiOauth without ${missing.join(', ') || 'expected fields'}`);
+    throw new ClaudeFileFormatError(`${source}: claudeAiOauth without ${missing.join(', ') || 'expected fields'}; shape ${describeShape(data)}`);
   }
   return data;
 }

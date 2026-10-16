@@ -4,6 +4,7 @@ import { ActivityLog } from './core/activity';
 import { resetReminderAt, suggestAlternative, thresholdAlerts } from './core/alerts';
 import { ClaudeFileFormatError, readClaudeUsageCache } from './core/claudeFiles';
 import { createCredentialStore } from './core/credentialStore';
+import { EventLog } from './core/eventLog';
 import { refreshLockInfo, withClaudeRefreshLock } from './core/claudeLock';
 import { runDiagnostics } from './core/diagnostics';
 import { withFileLock } from './core/fileLock';
@@ -48,6 +49,7 @@ const PRESENCE_KEY = 'tagTeam.lastActivityAt';
 const ALERTS_SENT_KEY = 'tagTeam.alertsSent';
 const WELCOMED_KEY = 'tagTeam.welcomed';
 const DONT_ASK_PROJECT_KEY = 'tagTeam.dontAskProjectAccount';
+const CLAUDE_VERSION_KEY = 'tagTeam.lastClaudeCodeVersion';
 
 function config() {
   return vscode.workspace.getConfiguration('tagTeam');
@@ -59,17 +61,42 @@ export function activate(context: vscode.ExtensionContext): void {
   context.globalState.setKeysForSync([SYNC_ACCOUNTS_KEY, PROJECTS_KEY]);
   const directory = new AccountDirectory(context.globalState, () => config().get<boolean>('sync.enabled', true));
   const vault = new Vault(context.secrets, context.globalState, directory);
+  const output = vscode.window.createOutputChannel('Tag Team', { log: true });
+  // Log persistente (sobrevive a reinícios; os logs do VS Code são por sessão). Sem tokens; emails mascarados.
+  const eventLog = new EventLog(path.join(context.globalStorageUri.fsPath, 'tag-team.log'));
+  const logger = {
+    debug: (m: string) => void eventLog.write('debug', m),
+    info: (m: string) => (output.info(m), void eventLog.write('info', m)),
+    warn: (m: string) => (output.warn(m), void eventLog.write('warn', m)),
+    error: (m: string) => (output.error(m), void eventLog.write('error', m)),
+  };
+  /** Registra uma vez por motivo a cada `ttlMs` (falhas repetidas a cada minuto não enchem o log). */
+  const lastLogged = new Map<string, number>();
+  const logThrottled = (level: 'debug' | 'warn', key: string, m: string, ttlMs = 30 * 60 * 1000) => {
+    const at = lastLogged.get(key);
+    if (at !== undefined && Date.now() - at < ttlMs) return;
+    lastLogged.set(key, Date.now());
+    logger[level](m);
+  };
   const tokenRefresher = createTokenRefresher();
   const switcher = new Switcher(paths, vault, {
     credentials: createCredentialStore(paths),
     identify: createProfileIdentifier(),
     // Troca com a trava do Claude Code, e renova antes o token vencido da conta de destino
     // (mesmo endpoint da renovação automática; só com ela ligada).
-    refreshLock: (fn) => withClaudeRefreshLock(paths.configDir, fn),
+    refreshLock: (fn) => {
+      const started = Date.now();
+      return withClaudeRefreshLock(paths.configDir, () => {
+        const waited = Date.now() - started;
+        if (waited > 300) logger.info(`Waited ${waited} ms for Claude Code's refresh lock before switching`);
+        return fn();
+      });
+    },
+    log: (m) => logger.info(m),
     refreshBeforeSwitch: () => (config().get<boolean>('keepAlive.enabled', false) ? tokenRefresher : undefined),
   });
   const usageCache = new UsageCache(context.globalState);
-  const usage = new UsageService(vault, usageCache, createUsageFetcher(), { readClaudeCache: () => readClaudeUsageCache(paths) });
+  const usage = new UsageService(vault, usageCache, createUsageFetcher(fetch, 8000, (reason) => logThrottled('warn', `usage:${reason}`, reason)), { readClaudeCache: () => readClaudeUsageCache(paths) });
   const activity = new ActivityLog(context.globalState);
   const projects = new ProjectStore(context.globalState, projectRoots);
   const projectsTree = new ProjectsTreeProvider(projects, (email) => vault.list().find((a) => a.email === email)?.label);
@@ -80,7 +107,6 @@ export function activate(context: vscode.ExtensionContext): void {
     renewBeforeMs: () => config().get<number>('keepAlive.renewDaysBefore', 7) * DAY_MS,
     lock: (fn) => withFileLock(lockFile, fn),
   });
-  const output = vscode.window.createOutputChannel('Tag Team', { log: true });
   const statusBar = new AccountStatusBar();
   const sidebar = new SidebarViewProvider(context.extensionUri, (m) => onSidebarMessage(m));
 
@@ -122,18 +148,20 @@ export function activate(context: vscode.ExtensionContext): void {
     keepAlive,
     privateHistory,
     loginInProgress: false,
-    log: (message) => output.info(message),
+    log: (message) => logger.info(message),
+    logFile: eventLog.file,
     showLog: () => output.show(),
     diagnostics: () => diagnosticsReport(),
     configDir: paths.configDir,
     async refresh(force = false) {
       try {
-        if (await vault.applyDirectory().catch((err) => void output.warn(`Account sync: ${(err as Error).message}`))) {
-          output.info('Applied account changes synced from another machine');
+        if (await vault.applyDirectory().catch((err) => void logger.warn(`Account sync: ${(err as Error).message}`))) {
+          logger.info('Applied account changes synced from another machine');
         }
         const state = await switcher.state();
+        logStateChange(state);
         lastState = state;
-        if (formatFailingSince !== undefined) output.info('Claude Code login readable again');
+        if (formatFailingSince !== undefined) logger.info('Claude Code login readable again');
         formatFailingSince = undefined;
         compatWarned = false;
         privateOn = privateHistory.supported && (await privateHistory.status()) === 'on';
@@ -150,12 +178,12 @@ export function activate(context: vscode.ExtensionContext): void {
               render();
               await onUsageChanged();
             })
-            .catch((err) => output.warn(`Usage refresh failed: ${(err as Error).message}`));
+            .catch((err) => logger.warn(`Usage refresh failed: ${(err as Error).message}`));
         }
         return state;
       } catch (err) {
         statusBar.renderError(err);
-        output.error(`Reading Claude Code login failed: ${(err as Error).message}`);
+        logger.error(`Reading Claude Code login failed: ${(err as Error).message}`);
         // Uma falha isolada costuma ser o Claude Code no meio de uma gravação: só avisa se persistir.
         formatFailingSince = err instanceof ClaudeFileFormatError ? (formatFailingSince ?? Date.now()) : undefined;
         if (formatFailingSince !== undefined && Date.now() - formatFailingSince >= FORMAT_WARN_AFTER_MS && !compatWarned) {
@@ -185,6 +213,38 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     },
   };
+
+  /** Registra mudanças de estado do login (ex.: ativa → login trocado), não cada leitura. */
+  let lastStateKey: string | undefined;
+  function logStateChange(state: ActiveState): void {
+    const describe = (st: ActiveState) => {
+      switch (st.kind) {
+        case 'ok':
+          return `active "${st.meta.label}"`;
+        case 'unsaved':
+          return `unsaved account ${st.snapshot.oauthAccount.emailAddress}`;
+        case 'locked':
+          return `locked "${st.meta.label}"`;
+        case 'mismatch':
+          return `mismatch (profile "${st.expected?.label ?? st.profile?.emailAddress ?? '?'}", tokens of "${st.tokenOwner?.label ?? 'unknown'}")`;
+        default:
+          return 'logged out';
+      }
+    };
+    const key = describe(state);
+    if (key === lastStateKey) return;
+    logger.info(`Login state: ${lastStateKey ?? 'start'} → ${key}`);
+    lastStateKey = key;
+  }
+
+  /** Versão do Claude Code instalada; registra quando muda (mudanças de formato costumam vir com ela). */
+  function logClaudeVersion(): void {
+    const version = vscode.extensions.getExtension('anthropic.claude-code')?.packageJSON?.version as string | undefined;
+    const previous = context.globalState.get<string>(CLAUDE_VERSION_KEY);
+    if (version === previous) return;
+    logger.info(`Claude Code extension ${version ?? 'not installed'}${previous ? ` (was ${previous})` : ''}`);
+    void context.globalState.update(CLAUDE_VERSION_KEY, version);
+  }
 
   async function onSidebarMessage(m: SidebarMessage): Promise<void> {
     // Contas remotas (outra máquina) não estão no cofre local: vão direto com o id.
@@ -224,7 +284,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const key = `${state.expected?.id}|${state.tokenOwner?.id}`;
     if (key === lastWarned) return;
     lastWarned = key;
-    output.warn(`Inconsistent login: profile ${state.expected?.label ?? '?'}, tokens of ${state.tokenOwner?.label ?? 'unknown account'}`);
+    logger.warn(`Inconsistent login: profile ${state.expected?.label ?? '?'}, tokens of ${state.tokenOwner?.label ?? 'unknown account'}`);
     const fix = vscode.l10n.t('Fix');
     void vscode.window
       .showWarningMessage(vscode.l10n.t('Claude Code: the tokens on disk do not belong to the active account (an open session probably refreshed its token).'), fix)
@@ -284,7 +344,7 @@ export function activate(context: vscode.ExtensionContext): void {
       void show(message, ...(switchLabel ? [switchLabel] : [])).then((c) => {
         if (c && suggestion) void vscode.commands.executeCommand('tagTeam.internal.switchToAccount', suggestion.account);
       });
-      output.info(`Usage alert: ${alert.key} ${alert.pct}% (threshold ${alert.threshold}) for "${meta.label}"`);
+      logger.info(`Usage alert: ${alert.key} ${alert.pct}% (threshold ${alert.threshold}) for "${meta.label}"`);
     }
     scheduleResetReminder(meta, thresholds);
   }
@@ -370,7 +430,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const meta = activeMeta();
     const last = lastActivityAt();
     if (minutes > 0 && meta?.locked && last && Date.now() - last >= minutes * MINUTE_MS) {
-      output.info(`Auto-locking "${meta.label}" after ${minutes} min away`);
+      logger.info(`Auto-locking "${meta.label}" after ${minutes} min away`);
       await vscode.commands.executeCommand('tagTeam.internal.lockActive', meta);
     }
   }
@@ -389,7 +449,7 @@ export function activate(context: vscode.ExtensionContext): void {
     projectChecked = true;
     const target = vault.list().find((a) => a.email.toLowerCase() === preferred.toLowerCase() || a.label === preferred);
     if (!target) {
-      output.warn(`Project prefers "${preferred}", which is not saved in Tag Team`);
+      logger.warn(`Project prefers "${preferred}", which is not saved in Tag Team`);
       return;
     }
     if (activeIdOf(lastState ?? { kind: 'loggedOut' }) === target.id) return;
@@ -410,11 +470,11 @@ export function activate(context: vscode.ExtensionContext): void {
       const owner = await privateHistory.currentSlotOwner(vault.list().map((a) => a.id));
       if (owner !== meta.id) {
         await privateHistory.activate(meta.id);
-        output.info(`Private history now points to "${meta.label}"`);
+        logger.info(`Private history now points to "${meta.label}"`);
       }
       syncedPrivateId = meta.id;
     } catch (err) {
-      output.error(`Private history sync failed: ${(err as Error).message}`);
+      logger.error(`Private history sync failed: ${(err as Error).message}`);
     }
   }
 
@@ -425,13 +485,13 @@ export function activate(context: vscode.ExtensionContext): void {
     try {
       const outcomes = await keepAlive.run();
       for (const o of outcomes) {
-        if (o.outcome === 'renewed') output.info(`Login of "${o.meta.label}" renewed automatically`);
-        else if (o.outcome === 'needsLogin') output.warn(`Server rejected the saved login of "${o.meta.label}"`);
-        else output.warn(`Could not renew "${o.meta.label}": ${o.message}`);
+        if (o.outcome === 'renewed') logger.info(`Login of "${o.meta.label}" renewed automatically`);
+        else if (o.outcome === 'needsLogin') logger.warn(`Server rejected the saved login of "${o.meta.label}"`);
+        else logger.warn(`Could not renew "${o.meta.label}": ${o.message}`);
       }
       if (outcomes.length) await ctx.refresh();
     } catch (err) {
-      output.error(`Keep-alive: ${(err as Error).message}`);
+      logger.error(`Keep-alive: ${(err as Error).message}`);
     }
   }
 
@@ -480,6 +540,7 @@ export function activate(context: vscode.ExtensionContext): void {
       settings: Object.fromEntries(keys.map((k) => [k, config().get(k)])),
       privateHistory: privateHistory.supported ? await privateHistory.status() : 'unsupported',
       refreshLock: await refreshLockInfo(paths.configDir),
+      recentEvents: await eventLog.tail(60),
     });
     return markdown;
   }
@@ -532,6 +593,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (e.affectsConfiguration('tagTeam.projects')) projectsTree.refresh();
       if (e.affectsConfiguration('tagTeam')) void ctx.refresh(true);
     }),
+    vscode.extensions.onDidChange(() => logClaudeVersion()),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
       projectsTree.refresh();
       projectChecked = false;
@@ -559,7 +621,8 @@ export function activate(context: vscode.ExtensionContext): void {
     await checkProjectAccount();
   })();
 
-  output.info(`Tag Team ${context.extension.packageJSON.version} started (${process.platform}${process.env.FLATPAK_ID ? ', Flatpak' : ''})`);
+  logClaudeVersion();
+  logger.info(`Tag Team ${context.extension.packageJSON.version} started (${process.platform}${process.env.FLATPAK_ID ? ', Flatpak' : ''})`);
 }
 
 export function deactivate(): void {}

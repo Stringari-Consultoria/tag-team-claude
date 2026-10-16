@@ -25,6 +25,8 @@ export interface CommandContext {
   diagnostics(): Promise<string>;
   /** Pasta de config do Claude Code (onde fica a trava de renovação). */
   configDir: string;
+  /** Arquivo do log persistente. */
+  logFile: string;
 }
 
 interface AccountPick extends vscode.QuickPickItem {
@@ -810,6 +812,14 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     vscode.commands.registerCommand('tagTeam.refresh', guarded(async () => void (await ctx.refresh(true)))),
     vscode.commands.registerCommand('tagTeam.renewNow', guarded(renewNow)),
     vscode.commands.registerCommand('tagTeam.showLog', guarded(async () => ctx.showLog())),
+    vscode.commands.registerCommand('tagTeam.openLogFile', guarded(async () => {
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(ctx.logFile)).then(undefined, () => undefined);
+      if (!doc) {
+        vscode.window.showInformationMessage(vscode.l10n.t('The Tag Team log is still empty.'));
+        return;
+      }
+      await vscode.window.showTextDocument(doc, { preview: false });
+    })),
     // Usado pelo bloqueio automático do controller.
     vscode.commands.registerCommand('tagTeam.internal.lockActive', guarded(async (meta) => meta && lockActive(meta))),
     vscode.commands.registerCommand('tagTeam.internal.switchToAccount', guarded(async (meta) => meta && switchToAccount(meta))),

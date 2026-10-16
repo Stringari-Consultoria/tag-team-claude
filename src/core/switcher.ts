@@ -44,6 +44,8 @@ export interface SwitcherOptions {
    * para as sessões abertas não disputarem a renovação logo depois. undefined = não renovar.
    */
   refreshBeforeSwitch?: () => RefreshTokens | undefined;
+  /** Registro de eventos (sem segredos). */
+  log?: (message: string) => void;
 }
 
 /** Access token vencendo em menos que isso é renovado antes da troca. */
@@ -57,6 +59,7 @@ export class Switcher {
   private readonly identify?: IdentifyTokenOwner;
   private readonly refreshLock: <T>(fn: () => Promise<T>) => Promise<T>;
   private readonly refreshBeforeSwitch?: () => RefreshTokens | undefined;
+  private readonly log: (message: string) => void;
 
   constructor(
     private readonly paths: ClaudePaths,
@@ -67,6 +70,7 @@ export class Switcher {
     this.identify = options.identify;
     this.refreshLock = options.refreshLock ?? ((fn) => fn());
     this.refreshBeforeSwitch = options.refreshBeforeSwitch;
+    this.log = options.log ?? (() => {});
   }
 
   async activeId(): Promise<string | undefined> {
@@ -133,7 +137,11 @@ export class Switcher {
     const refresh = this.refreshBeforeSwitch?.();
     const expiresAt = target.credentials.claudeAiOauth.expiresAt;
     if (!refresh || expiresAt === undefined || expiresAt - Date.now() > PRE_SWITCH_REFRESH_MARGIN_MS) return target;
+    const label = this.vault.find(id)?.label ?? id;
+    const minutes = Math.round((expiresAt - Date.now()) / 60000);
+    this.log(`Target "${label}" access token ${minutes < 0 ? `expired ${-minutes} min ago` : `expires in ${minutes} min`}; renewing before switch`);
     const result = await refresh(target.credentials);
+    this.log(`Pre-switch renewal of "${label}": ${result.kind}${result.kind === 'error' ? ` (${result.message})` : result.kind === 'invalid' ? ` (HTTP ${result.status})` : ''}`);
     if (result.kind === 'ok') {
       const renewed = { credentials: result.credentials, oauthAccount: target.oauthAccount };
       await this.vault.save(renewed);

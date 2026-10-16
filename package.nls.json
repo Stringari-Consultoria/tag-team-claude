@@ -85,5 +85,6 @@
   "cfg.sync": "Sync the account list (nickname, email, owner and PIN hash) and project preferences across your machines with **Settings Sync**. Tokens never sync: each machine logs in to an account once.",
   "cmd.loginRemote": "Log In on This Machine",
   "cmd.remoteActions": "Synced Account Actions",
-  "cmd.releaseRefreshLock": "Release Claude Login Lock"
+  "cmd.releaseRefreshLock": "Release Claude Login Lock",
+  "cmd.openLogFile": "Open Full Log"
 }

@@ -266,5 +266,6 @@
   "\"{0}\" is locked.": "\"{0}\" está bloqueada.",
   "Inconsistent login: run \"Tag Team: Fix Login\".": "Login inconsistente: rode \"Tag Team: Corrigir login\".",
   "Active account: {0} ({1})": "Conta ativa: {0} ({1})",
-  "Active account: {0} ({1}), not saved in Tag Team": "Conta ativa: {0} ({1}), não salva no Tag Team"
+  "Active account: {0} ({1}), not saved in Tag Team": "Conta ativa: {0} ({1}), não salva no Tag Team",
+  "The Tag Team log is still empty.": "O log do Tag Team ainda está vazio."
 }

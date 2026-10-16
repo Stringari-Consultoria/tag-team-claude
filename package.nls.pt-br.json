@@ -85,5 +85,6 @@
   "cfg.sync": "Sincroniza a lista de contas (apelido, email, dono e hash do PIN) e as preferências de projetos entre as suas máquinas pelo **Settings Sync**. Tokens nunca sincronizam: cada máquina faz login uma vez em cada conta.",
   "cmd.loginRemote": "Entrar nesta máquina",
   "cmd.remoteActions": "Ações da conta sincronizada",
-  "cmd.releaseRefreshLock": "Liberar trava de login do Claude"
+  "cmd.releaseRefreshLock": "Liberar trava de login do Claude",
+  "cmd.openLogFile": "Abrir log completo"
 }

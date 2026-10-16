@@ -41,6 +41,8 @@ export interface DiagnosticsInput {
   privateHistory: string;
   /** Trava de renovação do Claude Code (`.oauth_refresh.lock`). */
   refreshLock?: { exists: boolean; ageMs?: number };
+  /** Últimas linhas do log persistente (já sem segredos). */
+  recentEvents?: string[];
 }
 
 /** Checks rendered as a Markdown report (in English, for issues), with no tokens and masked emails. */
@@ -102,6 +104,8 @@ export async function runDiagnostics(input: DiagnosticsInput): Promise<{ checks:
     '```json',
     JSON.stringify(input.settings, null, 2),
     '```',
+    '',
+    ...(input.recentEvents?.length ? ['', '## Recent events', '```', ...input.recentEvents, '```'] : []),
     '',
     '_No tokens included; emails are masked. Review before sharing._',
   ].join('\n');

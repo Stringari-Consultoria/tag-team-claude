@@ -1,3 +1,4 @@
+import { describeShape } from './eventLog';
 import type { KeyValueStore } from './vault';
 
 export interface UsageWindow {
@@ -56,7 +57,7 @@ export function parseUsage(body: unknown, now = Date.now()): UsageSnapshot | und
 
 export type FetchUsage = (accessToken: string) => Promise<UsageSnapshot | undefined>;
 
-export function createUsageFetcher(fetchImpl: typeof fetch = fetch, timeoutMs = 8000): FetchUsage {
+export function createUsageFetcher(fetchImpl: typeof fetch = fetch, timeoutMs = 8000, onError?: (reason: string) => void): FetchUsage {
   return async (accessToken) => {
     try {
       const res = await fetchImpl(USAGE_URL, {
@@ -67,8 +68,16 @@ export function createUsageFetcher(fetchImpl: typeof fetch = fetch, timeoutMs = 
         },
         signal: AbortSignal.timeout(timeoutMs),
       });
-      return res.ok ? parseUsage(await res.json()) : undefined;
-    } catch {
+      if (!res.ok) {
+        onError?.(`usage API HTTP ${res.status}`);
+        return undefined;
+      }
+      const body: unknown = await res.json();
+      const parsed = parseUsage(body);
+      if (!parsed) onError?.(`usage API answered an unexpected shape: ${describeShape(body)}`);
+      return parsed;
+    } catch (err) {
+      onError?.(`usage API request failed: ${(err as Error).message}`);
       return undefined;
     }
   };

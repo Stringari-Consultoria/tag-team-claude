@@ -20,7 +20,7 @@ import { ClaudeLockBusyError, clearRefreshLock, refreshLockInfo, refreshLockPath
 import { buildViewModel, hueOf, initialsOf, usageLevel } from '../src/ui/viewModel';
 import { resolveClaudePaths, type ClaudePaths } from '../src/core/paths';
 import { fromProc, parsePs, parseTasklist } from '../src/core/processGuard';
-import { createCredentialStore, FallbackCredentialStore, FileCredentialStore, KeychainCredentialStore, keychainServiceName, type CommandRunner } from '../src/core/credentialStore';
+import { createCredentialStore, decodeKeychainValue, describeValueShape, FallbackCredentialStore, FileCredentialStore, KeychainCredentialStore, keychainServiceName, type CommandRunner } from '../src/core/credentialStore';
 import type { TokenOwner } from '../src/core/profile';
 import { InconsistentLoginError, Switcher, TargetLoginRejectedError } from '../src/core/switcher';
 import { EXPIRING_WINDOW_MS, tokenHealth, Vault, type AccountMeta, type KeyValueStore, type SecretStore } from '../src/core/vault';
@@ -1263,5 +1263,72 @@ describe('troca com trava e token de destino renovado', () => {
     await expireB(offline.vault, offline.b.id);
     await offline.switcher.switchTo(offline.b.id);
     expect((await readCredentials(paths))!.claudeAiOauth.accessToken).toBe('access-b');
+  });
+});
+
+describe('formato do Claude Code 2.1.299+', () => {
+  it('arquivo só com tokens de MCP (mcpOAuth) é "sem login", não erro de formato', async () => {
+    await fs.mkdir(paths.configDir, { recursive: true });
+    await fs.writeFile(paths.credentialsFile, JSON.stringify({ mcpOAuth: { 'claude_design|x': { accessToken: 'mcp' } } }));
+    expect(await readCredentials(paths)).toBeUndefined();
+    const vault = new Vault(memorySecrets(), memoryState());
+    expect((await new Switcher(paths, vault).state()).kind).toBe('loggedOut');
+  });
+
+  it('credenciais com mcpOAuth junto continuam válidas e viajam no snapshot', async () => {
+    await login('a', 'org-a');
+    const withMcp = { ...creds('a', 'org-a'), mcpOAuth: { 'claude_design|x': { accessToken: 'mcp-a' } } };
+    await fs.writeFile(paths.credentialsFile, JSON.stringify(withMcp));
+    const vault = new Vault(memorySecrets(), memoryState());
+    const a = await new Switcher(paths, vault).saveActive();
+    expect((await vault.load(a!.id))!.credentials.mcpOAuth).toEqual(withMcp.mcpOAuth);
+  });
+
+  it('claudeAiOauth quebrado aponta o campo que falta', async () => {
+    await fs.mkdir(paths.configDir, { recursive: true });
+    await fs.writeFile(paths.credentialsFile, JSON.stringify({ claudeAiOauth: { accessToken: 'x' } }));
+    await expect(readCredentials(paths)).rejects.toThrow(/refreshToken/);
+  });
+
+  it('arquivo pela metade (gravação em andamento) é relido até ficar completo', async () => {
+    await login('a', 'org-a');
+    const full = await fs.readFile(paths.credentialsFile, 'utf8');
+    await fs.writeFile(paths.credentialsFile, full.slice(0, 10));
+    setTimeout(() => void fs.writeFile(paths.credentialsFile, full), 150);
+    expect((await readCredentials(paths))!.claudeAiOauth.accessToken).toBe('access-a');
+  });
+
+  it('JSON inválido que não se resolve vira erro de formato com detalhe', async () => {
+    await fs.mkdir(paths.configDir, { recursive: true });
+    await fs.writeFile(paths.credentialsFile, '{ quebrado');
+    await expect(readCredentials(paths)).rejects.toThrow(/not valid JSON/);
+  });
+});
+
+describe('Keychain do macOS (Claude Code 2.1.299+)', () => {
+  const value = { ...creds('a', 'org-a'), mcpOAuth: { 'claude_design|x': { accessToken: 'mcp' } } };
+
+  it('lê o valor quando o security devolve hexadecimal (dados não imprimíveis)', async () => {
+    const pretty = JSON.stringify(value, null, 2);
+    const hex = Buffer.from(pretty, 'utf8').toString('hex');
+    const run: CommandRunner = async () => ({ code: 0, stdout: hex + '\n', stderr: '' });
+    const store = new KeychainCredentialStore('Claude Code-credentials', 'g', run);
+    expect((await store.read())!.claudeAiOauth.accessToken).toBe('access-a');
+  });
+
+  it('item só com tokens de MCP é "sem login"', async () => {
+    const run: CommandRunner = async () => ({ code: 0, stdout: JSON.stringify({ mcpOAuth: {} }), stderr: '' });
+    expect(await new KeychainCredentialStore('svc', 'g', run).read()).toBeUndefined();
+  });
+
+  it('erro descreve o formato sem revelar o conteúdo', async () => {
+    const secret = 'c2VjcmV0LXRva2VuLWRvLWNsYXVkZQ==';
+    const run: CommandRunner = async () => ({ code: 0, stdout: secret, stderr: '' });
+    const err = await new KeychainCredentialStore('svc', 'g', run).read().catch((e: Error) => e);
+    expect(String(err)).toMatch(/base64-like/);
+    expect(String(err)).not.toContain(secret);
+    expect(decodeKeychainValue('{"a":1}')).toEqual({ a: 1 });
+    expect(decodeKeychainValue('zz')).toBeUndefined();
+    expect(describeValueShape('7b7d')).toBe('4 chars, hex');
   });
 });

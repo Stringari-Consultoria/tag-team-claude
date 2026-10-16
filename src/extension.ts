@@ -39,6 +39,8 @@ const KEEPALIVE_FIRST_RUN_MS = 30 * 1000;
 const TICK_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MINUTE_MS = 60 * 1000;
+/** Formato inesperado só vira aviso se continuar por este tempo (gravações do Claude Code são instantâneas). */
+const FORMAT_WARN_AFTER_MS = 30 * 1000;
 /** Atividade mais recente que isso ao abrir = só mais uma janela; não pergunta "quem está usando?". */
 const STARTUP_QUIET_MS = 3 * MINUTE_MS;
 /** Última interação em qualquer janela do VS Code (globalState é compartilhado entre elas). */
@@ -85,6 +87,9 @@ export function activate(context: vscode.ExtensionContext): void {
   let lastState: ActiveState | undefined;
   let lastWarned: string | undefined;
   let compatWarned = false;
+  /** Desde quando a leitura do login falha com formato inesperado (zera quando volta a funcionar). */
+  let formatFailingSince: number | undefined;
+  let formatRetry: NodeJS.Timeout | undefined;
   let privateOn = false;
   let promptOpen = false;
   let projectChecked = false;
@@ -128,6 +133,9 @@ export function activate(context: vscode.ExtensionContext): void {
         }
         const state = await switcher.state();
         lastState = state;
+        if (formatFailingSince !== undefined) output.info('Claude Code login readable again');
+        formatFailingSince = undefined;
+        compatWarned = false;
         privateOn = privateHistory.supported && (await privateHistory.status()) === 'on';
         render();
         if (!ctx.loginInProgress) {
@@ -148,16 +156,30 @@ export function activate(context: vscode.ExtensionContext): void {
       } catch (err) {
         statusBar.renderError(err);
         output.error(`Reading Claude Code login failed: ${(err as Error).message}`);
-        if (err instanceof ClaudeFileFormatError && !compatWarned) {
+        // Uma falha isolada costuma ser o Claude Code no meio de uma gravação: só avisa se persistir.
+        formatFailingSince = err instanceof ClaudeFileFormatError ? (formatFailingSince ?? Date.now()) : undefined;
+        if (formatFailingSince !== undefined && Date.now() - formatFailingSince >= FORMAT_WARN_AFTER_MS && !compatWarned) {
           compatWarned = true;
           const claudeVersion = vscode.extensions.getExtension('anthropic.claude-code')?.packageJSON?.version ?? '?';
           const diag = vscode.l10n.t('Diagnostics');
+          const log = vscode.l10n.t('Show Log');
           void vscode.window
             .showErrorMessage(
-              vscode.l10n.t('The Claude Code login format looks different (Claude Code {0}). Tag Team paused switching so nothing gets corrupted.', claudeVersion),
+              vscode.l10n.t('The Claude Code login format looks different (Claude Code {0}). Tag Team paused switching so nothing gets corrupted. Details: {1}', claudeVersion, (err as Error).message),
               diag,
+              log,
             )
-            .then((c) => c && vscode.commands.executeCommand('tagTeam.diagnostics'));
+            .then((c) => {
+              if (c === diag) void vscode.commands.executeCommand('tagTeam.diagnostics');
+              if (c === log) output.show();
+            });
+        }
+        // Tenta de novo em alguns segundos para confirmar (ou desfazer) a falha.
+        if (formatFailingSince !== undefined && !formatRetry) {
+          formatRetry = setTimeout(() => {
+            formatRetry = undefined;
+            void ctx.refresh();
+          }, 5000);
         }
         return undefined;
       }
@@ -515,7 +537,7 @@ export function activate(context: vscode.ExtensionContext): void {
       projectChecked = false;
       void checkProjectAccount();
     }),
-    { dispose: () => [...timers, pending, resetTimer].forEach((timer) => clearTimeout(timer)) },
+    { dispose: () => [...timers, pending, resetTimer, formatRetry].forEach((timer) => clearTimeout(timer)) },
   );
 
   // Primeira leitura: estado, histórico privado, boas-vindas, "quem está usando?" e conta do projeto.

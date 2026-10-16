@@ -47,18 +47,25 @@ export function isOauthAccount(v: unknown): v is OauthAccount {
   return isObject(v) && typeof v.accountUuid === 'string' && typeof v.emailAddress === 'string';
 }
 
-async function readJson(file: string): Promise<unknown | undefined> {
-  let raw: string;
-  try {
-    raw = await fs.readFile(file, 'utf8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw err;
-  }
-  try {
-    return JSON.parse(raw);
-  } catch {
-    throw new ClaudeFileFormatError(`${file} não é um JSON válido`);
+/**
+ * Lê JSON tolerando o Claude Code no meio de uma gravação: um arquivo pela metade (vazio ou
+ * truncado) é relido algumas vezes antes de ser considerado inválido.
+ */
+async function readJson(file: string, attempts = 4): Promise<unknown | undefined> {
+  for (let i = 1; ; i++) {
+    let raw: string;
+    try {
+      raw = await fs.readFile(file, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+      throw err;
+    }
+    try {
+      return JSON.parse(raw);
+    } catch {
+      if (i >= attempts) throw new ClaudeFileFormatError(`${file} is not valid JSON (${raw.length} bytes)`);
+      await new Promise((r) => setTimeout(r, 100 * i));
+    }
   }
 }
 
@@ -98,10 +105,21 @@ async function fileMode(file: string, fallback: number): Promise<number> {
 }
 
 export async function readCredentials(paths: ClaudePaths): Promise<CredentialsFile | undefined> {
-  const data = await readJson(paths.credentialsFile);
+  return parseCredentials(await readJson(paths.credentialsFile), paths.credentialsFile);
+}
+
+/**
+ * Valida o conteúdo das credenciais. Desde a 2.1.299 o Claude Code guarda também tokens de
+ * servidores MCP (`mcpOAuth`) no mesmo arquivo: sem `claudeAiOauth` é só "sem login Claude".
+ */
+export function parseCredentials(data: unknown, source: string): CredentialsFile | undefined {
   if (data === undefined) return undefined;
+  if (!isObject(data)) throw new ClaudeFileFormatError(`${source}: expected a JSON object`);
+  if (data.claudeAiOauth === undefined || data.claudeAiOauth === null) return undefined;
   if (!isCredentialsFile(data)) {
-    throw new ClaudeFileFormatError(`Formato inesperado em ${paths.credentialsFile}`);
+    const oauth = isObject(data.claudeAiOauth) ? data.claudeAiOauth : {};
+    const missing = ['accessToken', 'refreshToken'].filter((k) => typeof oauth[k] !== 'string');
+    throw new ClaudeFileFormatError(`${source}: claudeAiOauth without ${missing.join(', ') || 'expected fields'}`);
   }
   return data;
 }

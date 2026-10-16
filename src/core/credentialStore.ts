@@ -1,7 +1,7 @@
 import { spawn } from 'child_process';
 import * as crypto from 'crypto';
 import * as os from 'os';
-import { clearCredentials, ClaudeFileFormatError, isCredentialsFile, readCredentials, writeCredentials, type CredentialsFile } from './claudeFiles';
+import { clearCredentials, ClaudeFileFormatError, parseCredentials, readCredentials, writeCredentials, type CredentialsFile } from './claudeFiles';
 import type { ClaudePaths } from './paths';
 
 /** Onde o Claude Code guarda os tokens OAuth: arquivo (Linux/Windows) ou Keychain (macOS). */
@@ -50,6 +50,40 @@ export const runCommand: CommandRunner = (cmd, args, stdin) =>
     child.stdin.end(stdin ?? '');
   });
 
+/**
+ * Valor lido com `security find-generic-password -w`. Quando o dado guardado tem bytes não
+ * imprimíveis (quebra de linha, acento...), o `security` devolve o valor em hexadecimal em vez
+ * de texto: aceita os dois. undefined se não for JSON de nenhum jeito.
+ */
+export function decodeKeychainValue(raw: string): unknown | undefined {
+  const tryJson = (text: string) => {
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      return undefined;
+    }
+  };
+  const direct = tryJson(raw);
+  if (direct !== undefined) return direct;
+  if (/^(?:[0-9a-fA-F]{2})+$/.test(raw)) {
+    const fromHex = tryJson(Buffer.from(raw, 'hex').toString('utf8').replace(/^\uFEFF/, '').trim());
+    if (fromHex !== undefined) return fromHex;
+  }
+  return undefined;
+}
+
+/** Descreve o formato de um valor sem revelar o conteúdo (para diagnóstico). */
+export function describeValueShape(raw: string): string {
+  const kind = /^(?:[0-9a-fA-F]{2})+$/.test(raw)
+    ? 'hex'
+    : /^[A-Za-z0-9+/=_-]+$/.test(raw)
+      ? 'base64-like'
+      : raw.startsWith('{')
+        ? 'JSON-like but unparsable'
+        : 'unknown';
+  return `${raw.length} chars, ${kind}`;
+}
+
 /** Código de saída do `security` quando o item não existe. */
 const SEC_ITEM_NOT_FOUND = 44;
 
@@ -88,14 +122,11 @@ export class KeychainCredentialStore implements CredentialStore {
     const res = await this.run('security', ['find-generic-password', '-a', this.account, '-w', '-s', this.service]);
     if (res.code === SEC_ITEM_NOT_FOUND) return undefined;
     if (res.code !== 0) throw new Error(`security find-generic-password falhou (${res.code}): ${res.stderr.trim()}`);
-    let data: unknown;
-    try {
-      data = JSON.parse(res.stdout.trim());
-    } catch {
-      throw new ClaudeFileFormatError(`Item "${this.service}" do Keychain não é JSON`);
+    const data = decodeKeychainValue(res.stdout.trim());
+    if (data === undefined) {
+      throw new ClaudeFileFormatError(`Keychain item "${this.service}" is not JSON (${describeValueShape(res.stdout.trim())})`);
     }
-    if (!isCredentialsFile(data)) throw new ClaudeFileFormatError(`Formato inesperado no item "${this.service}" do Keychain`);
-    return data;
+    return parseCredentials(data, `Keychain item "${this.service}"`);
   }
 
   async write(credentials: CredentialsFile): Promise<void> {

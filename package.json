@@ -2,7 +2,7 @@
   "name": "tag-team-claude",
   "displayName": "Tag Team — Account Switcher for Claude Code",
   "description": "%ext.description%",
-  "version": "0.10.2",
+  "version": "0.10.3",
   "publisher": "StringariConsultoriaemTecnologia",
   "license": "MIT",
   "icon": "resources/icon.png",

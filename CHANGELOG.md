@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.3
+- **Fix for Claude Code 2.1.299+:** Tag Team could stop switching with "The Claude Code login format looks different". Three changes:
+  - On macOS, the Keychain item can now come back from `security` hex-encoded, which happens when the stored data has non-printable characters. It is decoded.
+  - Claude Code now keeps MCP OAuth tokens (`mcpOAuth`) in the same credentials file or Keychain item. When that is all it contains, Tag Team treats it as "no Claude login" instead of a format error.
+  - Reading a file while Claude Code is writing it is retried, and the format warning only appears if the problem lasts more than 30 seconds. It now names the file and the reason, never the content.
+
 ## 0.10.2
 - **Fix:** after switching accounts, Claude Code could fail with "Failed to refresh OAuth token: another Claude Code process is refreshing it". Three changes:
   - Tag Team now switches while holding Claude Code's own refresh lock (`.oauth_refresh.lock`), briefly, so no session refreshes in the middle of a switch and a switch never happens mid-refresh.

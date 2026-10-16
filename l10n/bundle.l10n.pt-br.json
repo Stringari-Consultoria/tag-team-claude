@@ -1,6 +1,7 @@
 {
   "Diagnostics": "Diagnóstico",
-  "The Claude Code login format looks different (Claude Code {0}). Tag Team paused switching so nothing gets corrupted.": "O formato do login do Claude Code parece ter mudado (Claude Code {0}). O Tag Team pausou as trocas para não corromper nada.",
+  "Show Log": "Mostrar log",
+  "The Claude Code login format looks different (Claude Code {0}). Tag Team paused switching so nothing gets corrupted. Details: {1}": "O formato do login do Claude Code parece ter mudado (Claude Code {0}). O Tag Team pausou as trocas para não corromper nada. Detalhes: {1}",
   "Fix": "Corrigir",
   "Claude Code: the tokens on disk do not belong to the active account (an open session probably refreshed its token).": "Claude Code: os tokens em disco não são da conta ativa (provavelmente uma sessão aberta renovou o token).",
   "Log in again with that account to use it again.": "Faça login de novo com essa conta para voltar a usá-la.",

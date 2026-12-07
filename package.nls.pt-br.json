@@ -86,5 +86,16 @@
   "cmd.loginRemote": "Entrar nesta máquina",
   "cmd.remoteActions": "Ações da conta sincronizada",
   "cmd.releaseRefreshLock": "Liberar trava de login do Claude",
-  "cmd.openLogFile": "Abrir log completo"
+  "cmd.openLogFile": "Abrir log completo",
+  "cmd.setUsageLimit": "Definir limite de uso de uma conta",
+  "cmd.releaseUsageLimit": "Liberar uso acima do limite de uma conta",
+  "cmd.internal.lockForUsageCap": "Bloquear conta no limite de uso (interno)",
+  "cfg.usageLimitWarn": "Quantos pontos percentuais antes do limite próprio da conta (definido em **Definir limite de uso de uma conta**) o Tag Team avisa, com um botão para liberar mais. No limite, o Claude Code sai da conta e as sessões são fechadas até a janela virar ou alguém liberar.",
+  "cmd.showAutoSwitchRanking": "Mostrar ranking da troca automática",
+  "cmd.internal.autoSwitch": "Troca automática de conta (interno)",
+  "cfg.autoSwitch": "Troca o Claude Code entre contas **da mesma pessoa** (mesmo dono, definido em **Definir dono**) automaticamente. Contas de outras pessoas nunca são usadas: revezar contas alheias para fugir de limite vai contra os termos da Anthropic. Sessões abertas continuam na conta anterior até serem reiniciadas, exceto quando ela passou do limite próprio (aí são fechadas). Use **Mostrar ranking da troca automática** para ver a ordem.",
+  "cfg.autoSwitch.off": "Nunca troca sozinho.",
+  "cfg.autoSwitch.atLimit": "Troca quando a conta ativa fica sem folga (limite do plano ou limite próprio), para a conta cuja capacidade livre renova antes.",
+  "cfg.autoSwitch.smart": "Também troca antes, para gastar primeiro a capacidade que renova mais cedo (5h e semanal), no máximo a cada 20 minutos.",
+  "cfg.autoSwitchMinRoom": "Pontos percentuais de folga que uma conta precisa em cada janela (5h e semanal, até o limite próprio dela) para contar como utilizável. A conta ativa troca quando fica com menos."
 }

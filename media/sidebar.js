@@ -91,9 +91,12 @@
     else sub = '';
     const full = S[`label_${u.key}`] ? tr(`label_${u.key}`) : esc(u.label);
     const label = compact ? (u.key === 'fiveHour' ? tr('fiveHourShort') : u.key === 'sevenDay' ? tr('weekShort') : full) : full;
-    return `<div class="meter" role="meter" aria-label="${full}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">
+    const capText = u.cap ? (u.capReleased ? tr('limitReleased', u.cap) : tr('limitPct', u.cap)) : '';
+    if (capText && !compact) sub = sub ? `${capText} · ${sub}` : capText;
+    const mark = u.cap ? `<div class="cap-mark${u.capReleased ? ' released' : ''}" data-cap="${Number(u.cap) || 0}" title="${capText}"></div>` : '';
+    return `<div class="meter" role="meter" aria-label="${full}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"${capText ? ` title="${capText}"` : ''}>
       <div class="meter-top"><span>${label}</span><span class="pct ${u.reset ? '' : u.level}">${u.reset ? '—' : pct + '%'}</span></div>
-      <div class="track"><div class="fill ${u.level}" data-pct="${pct}"></div></div>
+      <div class="track"><div class="fill ${u.level}" data-pct="${pct}"></div>${mark}</div>
       ${sub ? `<div class="meter-sub">${sub}</div>` : ''}
     </div>`;
   }
@@ -136,9 +139,12 @@
 
   function activeCard(a, now) {
     const locked = model.banner?.kind === 'locked';
+    const capLocked = locked && model.banner.reason === 'usageCap';
     const warn = model.banner?.kind === 'mismatch';
     let usage = '';
-    if (!locked && a.usage.length) usage = `<div class="usage">${a.usage.map((u) => meter(u, now, false)).join('')}</div>`;
+    // Bloqueada pelo limite: as barras mostram por quê.
+    if (capLocked && a.usage.length) usage = `<div class="usage">${a.usage.map((u) => meter(u, now, false)).join('')}</div>`;
+    else if (!locked && a.usage.length) usage = `<div class="usage">${a.usage.map((u) => meter(u, now, false)).join('')}</div>`;
     else if (!locked && model.usageEnabled && !a.unsaved) {
       usage = a.usageUnavailable
         ? `<div class="foot"><span class="warn">${tr('usageUnavailable')}</span></div>`
@@ -148,10 +154,15 @@
     if (a.unsaved) {
       foot = `<div class="foot"><span class="warn">${tr('notSaved')}</span></div>
          <div class="mt-10"><button class="btn block" data-action="saveCurrent">${ICONS.save}${tr('saveThis')}</button></div>`;
+    } else if (capLocked) {
+      foot = `<div class="mt-12"><button class="btn block" data-action="unlock">${ICONS.lock}${tr('allowMore')}</button></div>`;
     } else if (locked) {
       foot = `<div class="mt-12"><button class="btn block" data-action="unlock">${ICONS.lock}${tr('unlock')}</button></div>`;
     } else {
-      foot = `${activityChart(a, now)}<div class="foot">${expiryLine(a, now)}${a.usageFetchedAt ? `<span>${tr('usageRead', age(a.usageFetchedAt, now))}</span>` : ''}</div>`;
+      const release = a.capPressing
+        ? `<div class="mt-10"><button class="btn block secondary" data-action="releaseCap" data-id="${esc(a.id)}">${ICONS.lock}${tr('allowMoreThanLimit')}</button></div>`
+        : '';
+      foot = `${release}${activityChart(a, now)}<div class="foot">${expiryLine(a, now)}${a.usageFetchedAt ? `<span>${tr('usageRead', age(a.usageFetchedAt, now))}</span>` : ''}</div>`;
     }
     const cls = ['card', 'active', warn ? 'warn' : '', locked ? 'locked' : ''].filter(Boolean).join(' ');
     return `<section class="${cls}" aria-label="${tr('activeAccount', a.label)}">
@@ -210,6 +221,9 @@
         <button class="btn" data-action="repair">${tr('fix')}</button>
         <button class="btn secondary" data-action="closeSessions">${tr('closeSessions')}</button></div></div>`;
     }
+    if (b.kind === 'locked' && b.reason === 'usageCap') {
+      return `<div class="banner" role="status">${ICONS.warning}<div class="text"><strong>${tr('capLockedTitle')}</strong>${tr('capLockedDetail', b.label)}</div></div>`;
+    }
     if (b.kind === 'locked') {
       return `<div class="banner info" role="status">${ICONS.lock}<div class="text"><strong>${tr('lockedTitle')}</strong>${tr('lockedDetail', b.label)}</div></div>`;
     }
@@ -260,6 +274,9 @@
   function applyDynamicStyles() {
     app.querySelectorAll('[data-pct]').forEach((el) => {
       /** @type {HTMLElement} */ (el).style.setProperty('--pct', `${Math.max(0, Math.min(100, Number(el.getAttribute('data-pct')) || 0))}%`);
+    });
+    app.querySelectorAll('[data-cap]').forEach((el) => {
+      /** @type {HTMLElement} */ (el).style.setProperty('--cap', `${Math.max(0, Math.min(100, Number(el.getAttribute('data-cap')) || 0))}%`);
     });
     app.querySelectorAll('[data-hue]').forEach((el) => {
       /** @type {HTMLElement} */ (el).style.setProperty('--hue', String(Number(el.getAttribute('data-hue')) || 0));

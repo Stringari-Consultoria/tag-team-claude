@@ -25,6 +25,8 @@ import { createCredentialStore, decodeKeychainValue, describeValueShape, Fallbac
 import type { TokenOwner } from '../src/core/profile';
 import { InconsistentLoginError, Switcher, TargetLoginRejectedError } from '../src/core/switcher';
 import { EXPIRING_WINDOW_MS, tokenHealth, Vault, type AccountMeta, type KeyValueStore, type SecretStore } from '../src/core/vault';
+import { capBreach, capNear, CapReleases, capStatuses, normalizeCap, releaseUntil } from '../src/core/usageCap';
+import { decideAutoSwitch, rankAccounts, scoreAccount, SMART_HYSTERESIS } from '../src/core/autoSwitch';
 
 function memorySecrets(): SecretStore & { data: Map<string, string> } {
   const data = new Map<string, string>();
@@ -473,6 +475,34 @@ describe('uso (limites 5h e semanal)', () => {
     await s.vault.remove(b!.id);
     await s.service.refresh(state, true);
     expect(s.cache.get(b!.id)).toBeUndefined();
+  });
+
+  it('intervalo das contas paradas pode mudar em tempo real (troca automática lê mais seguido)', async () => {
+    const vault = new Vault(memorySecrets(), memoryState());
+    const switcher = new Switcher(paths, vault);
+    let now = 1_000_000;
+    let fast = false;
+    const calls: string[] = [];
+    const service = new UsageService(vault, new UsageCache(memoryState()), async (t) => (calls.push(t), parseUsage(body, now)), {
+      now: () => now,
+      inactiveIntervalMs: () => (fast ? 2 * 60_000 : 5 * 60_000),
+    });
+    await login('b', 'org-b');
+    await switcher.saveActive();
+    await login('a', 'org-a');
+    await switcher.saveActive();
+    const state = await switcher.state();
+    await service.refresh(state);
+    calls.length = 0;
+
+    now += 2 * 60_000 + 1;
+    await service.refresh(state);
+    expect(calls).toEqual(['access-a']);
+    calls.length = 0;
+    fast = true;
+    now += 2 * 60_000 + 1;
+    await service.refresh(state);
+    expect(calls.sort()).toEqual(['access-a', 'access-b']);
   });
 
   it('sem rede, usa o cache do Claude Code para a conta ativa', async () => {
@@ -1365,5 +1395,239 @@ describe('log persistente', () => {
     const shape = describeShape({ claudeAiOauth: { accessToken: 'segredo', expiresAt: 1, scopes: ['a'] }, mcpOAuth: {} });
     expect(shape).toBe('{claudeAiOauth:{accessToken:string, expiresAt:number, scopes:array(1)}, mcpOAuth:{}}');
     expect(shape).not.toContain('segredo');
+  });
+});
+
+describe('limite de uso por conta', () => {
+  const now = 10_000_000;
+  const H = 3600_000;
+  const snap = (five: number, week = 0, resetsAt = now + H) => ({
+    fetchedAt: now,
+    windows: { fiveHour: { utilization: five, resetsAt }, sevenDay: { utilization: week, resetsAt: now + 3 * 24 * H } },
+  });
+  const never = () => false;
+
+  it('aceita só 1–99', () => {
+    expect(normalizeCap(80)).toBe(80);
+    expect(normalizeCap(79.6)).toBe(80);
+    expect(normalizeCap(0)).toBeUndefined();
+    expect(normalizeCap(100)).toBeUndefined();
+    expect(normalizeCap(NaN)).toBeUndefined();
+    expect(normalizeCap(undefined)).toBeUndefined();
+  });
+
+  it('classifica cada janela com limite: ok, perto e atingido', () => {
+    const caps = { fiveHour: 80 };
+    expect(capStatuses(undefined, snap(90), never, 10, now)).toEqual([]);
+    expect(capStatuses(caps, undefined, never, 10, now)).toEqual([]);
+    expect(capStatuses(caps, snap(69), never, 10, now)[0].level).toBe('ok');
+    expect(capStatuses(caps, snap(70), never, 10, now)[0].level).toBe('near');
+    const reached = capStatuses(caps, snap(80, 99), never, 10, now);
+    // Semanal sem limite não entra, mesmo a 99%.
+    expect(reached).toEqual([{ key: 'fiveHour', cap: 80, pct: 80, resetsAt: now + H, released: false, level: 'reached' }]);
+    expect(capBreach(reached)?.key).toBe('fiveHour');
+    expect(capNear(capStatuses(caps, snap(75), never, 10, now))?.key).toBe('fiveHour');
+  });
+
+  it('janela que já virou não conta como estourada', () => {
+    const st = capStatuses({ fiveHour: 80 }, snap(95, 0, now - 1), never, 10, now);
+    expect(st[0]).toMatchObject({ pct: 0, level: 'ok' });
+    expect(capBreach(st)).toBeUndefined();
+  });
+
+  it('limite semanal funciona do mesmo jeito', () => {
+    const st = capStatuses({ sevenDay: 50 }, snap(10, 60), never, 10, now);
+    expect(capBreach(st)).toMatchObject({ key: 'sevenDay', cap: 50 });
+  });
+
+  it('liberação vale até a janela virar e não bloqueia nem avisa', async () => {
+    const releases = new CapReleases(memoryState(), () => now);
+    const until = releaseUntil('fiveHour', now + H, now);
+    expect(until).toBe(now + H);
+    // Sem resetsAt (ou já passado): uma janela inteira a partir de agora.
+    expect(releaseUntil('fiveHour', undefined, now)).toBe(now + 5 * H);
+    expect(releaseUntil('sevenDay', now - 1, now)).toBe(now + 7 * 24 * H);
+
+    await releases.release('a', 'fiveHour', until);
+    const st = capStatuses({ fiveHour: 80 }, snap(95), releases.checker('a', now), 10, now);
+    expect(st[0]).toMatchObject({ released: true, level: 'reached' });
+    expect(capBreach(st)).toBeUndefined();
+    expect(capNear(capStatuses({ fiveHour: 80 }, snap(75), releases.checker('a', now), 10, now))).toBeUndefined();
+    // Outra conta e janela seguinte não herdam a liberação.
+    expect(releases.isReleased('b', 'fiveHour', now)).toBe(false);
+    expect(releases.isReleased('a', 'fiveHour', until)).toBe(false);
+
+    await releases.clear('a');
+    expect(releases.isReleased('a', 'fiveHour', now)).toBe(false);
+  });
+
+  it('bloqueio pelo limite guarda o motivo; desbloqueio limpa', async () => {
+    const vault = new Vault(memorySecrets(), memoryState());
+    const switcher = new Switcher(paths, vault);
+    await login('a', 'org-a');
+    const a = await switcher.saveActive();
+
+    await switcher.lock('usageCap');
+    expect(await readCredentials(paths)).toBeUndefined();
+    expect(await switcher.state()).toMatchObject({ kind: 'locked', reason: 'usageCap', meta: { id: a!.id } });
+
+    // Passou o tempo de bloqueio automático: vira bloqueio por PIN.
+    await vault.setLockedId(a!.id, 'pin');
+    expect(await switcher.state()).toMatchObject({ kind: 'locked', reason: 'pin' });
+
+    await switcher.switchTo(a!.id);
+    expect((await switcher.state()).kind).toBe('ok');
+    expect(vault.lockReason()).toBe('pin');
+    // Bloqueio padrão (inatividade) continua sendo por PIN.
+    await switcher.lock();
+    expect(await switcher.state()).toMatchObject({ kind: 'locked', reason: 'pin' });
+  });
+
+  it('limite fica na conta, sobrevive a salvar de novo e sincroniza entre máquinas', async () => {
+    const synced = memoryState();
+    let clock = 1_000;
+    const machine = () => new Vault(memorySecrets(), memoryState(), new AccountDirectory(synced, () => true, () => (clock += 10)));
+    const m1 = machine();
+    const m2 = machine();
+    const s = { credentials: creds('x', 'org-x'), oauthAccount: account('x', 'org-x') };
+    const meta = await m1.save(s, 'X');
+    await m2.save(s);
+
+    await m1.updateMeta(meta.id, { usageCap: { fiveHour: 80 } });
+    await m1.save(s);
+    expect(m1.find(meta.id)!.usageCap).toEqual({ fiveHour: 80 });
+
+    expect(await m2.applyDirectory()).toBe(true);
+    expect(m2.find(meta.id)!.usageCap).toEqual({ fiveHour: 80 });
+
+    await m1.updateMeta(meta.id, { usageCap: undefined });
+    await m2.applyDirectory();
+    expect(m2.find(meta.id)!.usageCap).toBeUndefined();
+  });
+
+  it('painel: marca o limite, cores relativas a ele e botão de liberar', async () => {
+    const vault = new Vault(memorySecrets(), memoryState());
+    const cache = new UsageCache(memoryState());
+    const switcher = new Switcher(paths, vault);
+    await login('a', 'org-a');
+    const a = (await switcher.saveActive('A'))!;
+    await vault.updateMeta(a.id, { usageCap: { fiveHour: 80 } });
+    await cache.set(a.id, snap(72));
+    const caps = (m: AccountMeta, t: number) => capStatuses(m.usageCap, cache.get(m.id), never, 10, t);
+
+    const vm = buildViewModel(await switcher.state(), vault.list(), cache, true, now, { caps });
+    // 72% de um limite de 80% é 90% do permitido: vermelho.
+    expect(vm.active!.usage[0]).toMatchObject({ key: 'fiveHour', pct: 72, cap: 80, capReleased: false, level: 'danger' });
+    expect(vm.active!.usage[1].cap).toBeUndefined();
+    expect(vm.active!.capPressing).toBe(true);
+    expect(usageLevel(40, 80)).toBe('ok');
+    expect(usageLevel(56, 80)).toBe('warn');
+
+    await switcher.lock('usageCap');
+    const locked = buildViewModel(await switcher.state(), vault.list(), cache, true, now, { caps });
+    expect(locked.banner).toEqual({ kind: 'locked', label: 'A', reason: 'usageCap' });
+  });
+});
+
+describe('troca automática', () => {
+  const now = 50_000_000;
+  const H = 3600_000;
+  const opts = { minRoom: 5, now, limitOf: () => 100 };
+  /** fiveHour: [uso, horas até renovar | undefined = janela não iniciada]; idem semanal. */
+  const usage = (five: [number, number?], week: [number, number?]) => ({
+    fetchedAt: now,
+    windows: {
+      fiveHour: { utilization: five[0], resetsAt: five[1] === undefined ? undefined : now + five[1] * H },
+      sevenDay: { utilization: week[0], resetsAt: week[1] === undefined ? undefined : now + week[1] * H },
+    },
+  });
+
+  async function setup(owners: Record<string, string | undefined>) {
+    const vault = new Vault(memorySecrets(), memoryState());
+    const cache = new UsageCache(memoryState());
+    const ids: Record<string, string> = {};
+    for (const [tag, owner] of Object.entries(owners)) {
+      const m = await vault.save({ credentials: creds(tag, 'org-' + tag), oauthAccount: account(tag, 'org-' + tag) }, tag.toUpperCase());
+      if (owner) await vault.updateMeta(m.id, { owner });
+      ids[tag] = m.id;
+    }
+    const meta = (tag: string) => vault.find(ids[tag])!;
+    return { vault, cache, ids, meta };
+  }
+
+  it('score: folga que se perde logo vale mais; janela não iniciada não perde nada', () => {
+    const m = { id: 'x', label: 'X', email: 'x', savedAt: 0 } as AccountMeta;
+    // 5h com 60% livre renovando em 30 min (90% da janela passou): 54. Semanal 50% livre, 3,5 dias de 7: 25.
+    expect(scoreAccount(m, usage([40, 0.5], [50, 84]), opts)!.score).toBeCloseTo(54 + 25);
+    expect(scoreAccount(m, usage([0], [0]), opts)!.score).toBe(0);
+    // Janela que já renovou conta como livre e não iniciada.
+    expect(scoreAccount(m, usage([90, -1], [0]), opts)!.rooms[0]).toMatchObject({ used: 0, room: 100, expiring: 0 });
+    // Teto do limite próprio: 80% de limite e 78% de uso = sem folga.
+    expect(scoreAccount(m, usage([78, 2], [0]), { ...opts, limitOf: (_m, k) => (k === 'fiveHour' ? 80 : 100) })!.full).toBe(true);
+  });
+
+  it('só considera contas do mesmo dono, com login válido, leitura de uso e folga', async () => {
+    const { vault, cache, ids, meta } = await setup({ a: 'Gabriel', b: ' gabriel ', c: 'Maria', d: 'Gabriel', e: 'Gabriel' });
+    await cache.set(ids.a, usage([50, 2], [30, 100]));
+    await cache.set(ids.b, usage([10, 1], [20, 50]));
+    await cache.set(ids.c, usage([0], [0]));
+    await cache.set(ids.d, usage([97, 3], [20, 50]));
+    // e: sem leitura.
+    const ranks = rankAccounts(meta('a'), vault.list(), cache, opts);
+    const by = Object.fromEntries(ranks.map((r) => [r.account.label, r.ineligible]));
+    expect(by).toEqual({ A: 'active', B: undefined, C: 'otherOwner', D: 'full', E: 'noUsage' });
+    expect(ranks[0].account.label).toBe('B');
+
+    // Ativa sem dono: nada é candidato.
+    await vault.updateMeta(ids.a, { owner: undefined });
+    expect(rankAccounts(meta('a'), vault.list(), cache, opts).every((r) => r.ineligible)).toBe(true);
+  });
+
+  it('conta com PIN só entra se a ativa também tem PIN', async () => {
+    const { vault, cache, ids, meta } = await setup({ a: 'G', b: 'G' });
+    await cache.set(ids.b, usage([10, 1], [10, 10]));
+    await vault.setPin(ids.b, '1234');
+    expect(rankAccounts(meta('a'), vault.list(), cache, opts).find((r) => r.account.id === ids.b)!.ineligible).toBe('pin');
+    await vault.setPin(ids.a, '9999');
+    expect(rankAccounts(meta('a'), vault.list(), cache, opts).find((r) => r.account.id === ids.b)!.ineligible).toBeUndefined();
+  });
+
+  it('decide: no limite troca para a de capacidade que renova antes; smart troca antes só com vantagem clara', async () => {
+    const { vault, cache, ids, meta } = await setup({ a: 'G', b: 'G', c: 'G' });
+    // b: semanal com 60% livre renovando em 12h. c: tudo livre, nada iniciado.
+    await cache.set(ids.b, usage([0], [40, 12]));
+    await cache.set(ids.c, usage([0], [0]));
+
+    await cache.set(ids.a, usage([96, 4], [30, 150]));
+    let ranks = rankAccounts(meta('a'), vault.list(), cache, opts);
+    expect(decideAutoSwitch(ranks, 'off')).toBeUndefined();
+    expect(decideAutoSwitch(ranks, 'atLimit')).toMatchObject({ reason: 'limit', target: { account: { id: ids.b } } });
+
+    // Ativa com folga: atLimit não mexe; smart troca porque a semanal de b se perde em 12h.
+    await cache.set(ids.a, usage([20, 4], [30, 150]));
+    ranks = rankAccounts(meta('a'), vault.list(), cache, opts);
+    expect(decideAutoSwitch(ranks, 'atLimit')).toBeUndefined();
+    expect(decideAutoSwitch(ranks, 'smart')).toMatchObject({ reason: 'expiring', target: { account: { id: ids.b } } });
+
+    // Vantagem pequena (abaixo da histerese): fica.
+    await cache.set(ids.b, usage([0], [96 - SMART_HYSTERESIS, 12]));
+    ranks = rankAccounts(meta('a'), vault.list(), cache, opts);
+    expect(decideAutoSwitch(ranks, 'smart')).toBeUndefined();
+
+    // Ninguém com folga: não troca.
+    await cache.set(ids.a, usage([99, 1], [30, 150]));
+    await cache.set(ids.b, usage([99, 1], [0]));
+    await cache.set(ids.c, usage([0], [98, 10]));
+    expect(decideAutoSwitch(rankAccounts(meta('a'), vault.list(), cache, opts), 'smart')).toBeUndefined();
+  });
+
+  it('respeita o limite próprio da conta candidata', async () => {
+    const { vault, cache, ids, meta } = await setup({ a: 'G', b: 'G' });
+    await cache.set(ids.a, usage([99, 1], [10, 100]));
+    await cache.set(ids.b, usage([70, 1], [10, 100]));
+    const limitOf = (m: AccountMeta, k: string) => (m.id === ids.b && k === 'fiveHour' ? 72 : 100);
+    const ranks = rankAccounts(meta('a'), vault.list(), cache, { ...opts, limitOf });
+    expect(ranks.find((r) => r.account.id === ids.b)!.ineligible).toBe('full');
+    expect(decideAutoSwitch(ranks, 'atLimit')).toBeUndefined();
   });
 });

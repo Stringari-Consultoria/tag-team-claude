@@ -19,8 +19,10 @@ import { Switcher, type ActiveState } from './core/switcher';
 import { createTokenRefresher } from './core/tokenRefresh';
 import { createUsageFetcher, UsageCache } from './core/usage';
 import { UsageService } from './core/usageService';
+import { capBreach, capNear, CapReleases, hasCaps } from './core/usageCap';
+import { decideAutoSwitch, type AutoSwitchMode } from './core/autoSwitch';
 import { tokenHealth, Vault, type AccountMeta } from './core/vault';
-import { activeIdOf, registerCommands, type CommandContext } from './ui/commands';
+import { activeIdOf, autoSwitchRanks, capStatusesOf, describeCap, registerCommands, type CommandContext } from './ui/commands';
 import { accountLabel, describeAccount, formatCountdown, healthText, locale, usageLabel } from './ui/format';
 import { registerProjectCommands } from './ui/projectCommands';
 import { projectRoots, ProjectsTreeProvider } from './ui/projectsView';
@@ -35,6 +37,9 @@ const REFRESH_DEBOUNCE_MS = 1000;
 /** Keychain (macOS) não gera evento de arquivo quando o Claude Code renova o token. */
 const KEYCHAIN_POLL_MS = 60 * 1000;
 const USAGE_POLL_MS = 2 * 60 * 1000;
+/** Uso das contas paradas: a cada 5 min, ou 2 min com a troca automática ligada. */
+const INACTIVE_USAGE_MS = 5 * 60 * 1000;
+const INACTIVE_USAGE_AUTO_MS = 2 * 60 * 1000;
 const KEEPALIVE_INTERVAL_MS = 60 * 60 * 1000;
 const KEEPALIVE_FIRST_RUN_MS = 30 * 1000;
 const TICK_MS = 60 * 1000;
@@ -50,6 +55,10 @@ const ALERTS_SENT_KEY = 'tagTeam.alertsSent';
 const WELCOMED_KEY = 'tagTeam.welcomed';
 const DONT_ASK_PROJECT_KEY = 'tagTeam.dontAskProjectAccount';
 const CLAUDE_VERSION_KEY = 'tagTeam.lastClaudeCodeVersion';
+/** Última troca automática (qualquer janela). */
+const LAST_AUTO_SWITCH_KEY = 'tagTeam.lastAutoSwitchAt';
+/** Intervalo mínimo entre trocas proativas (modo smart), para não alternar a cada minuto. */
+const SMART_COOLDOWN_MS = 20 * 60 * 1000;
 
 function config() {
   return vscode.workspace.getConfiguration('tagTeam');
@@ -96,13 +105,19 @@ export function activate(context: vscode.ExtensionContext): void {
     refreshBeforeSwitch: () => (config().get<boolean>('keepAlive.enabled', false) ? tokenRefresher : undefined),
   });
   const usageCache = new UsageCache(context.globalState);
-  const usage = new UsageService(vault, usageCache, createUsageFetcher(fetch, 8000, (reason) => logThrottled('warn', `usage:${reason}`, reason)), { readClaudeCache: () => readClaudeUsageCache(paths) });
+  const capReleases = new CapReleases(context.globalState);
+  const usage = new UsageService(vault, usageCache, createUsageFetcher(fetch, 8000, (reason) => logThrottled('warn', `usage:${reason}`, reason)), {
+    readClaudeCache: () => readClaudeUsageCache(paths),
+    // A troca automática decide com o uso das contas paradas: com ela ligada, lê bem mais seguido.
+    inactiveIntervalMs: () => (config().get<string>('autoSwitch.mode', 'off') !== 'off' ? INACTIVE_USAGE_AUTO_MS : INACTIVE_USAGE_MS),
+  });
   const activity = new ActivityLog(context.globalState);
   const projects = new ProjectStore(context.globalState, projectRoots);
   const projectsTree = new ProjectsTreeProvider(projects, (email) => vault.list().find((a) => a.email === email)?.label);
   const privateHistory = new PrivateHistory(paths.configDir);
   // globalStorageUri é compartilhado entre as janelas do VS Code: serve de trava entre elas.
   const lockFile = path.join(context.globalStorageUri.fsPath, 'keepalive.lock');
+  const autoSwitchLockFile = path.join(context.globalStorageUri.fsPath, 'autoswitch.lock');
   const keepAlive = new KeepAlive(switcher, vault, tokenRefresher, {
     renewBeforeMs: () => config().get<number>('keepAlive.renewDaysBefore', 7) * DAY_MS,
     lock: (fn) => withFileLock(lockFile, fn),
@@ -130,10 +145,11 @@ export function activate(context: vscode.ExtensionContext): void {
     if (!lastState) return;
     const meta = activeMeta();
     const showInStatus = usageEnabled() && config().get<boolean>('statusBar.showUsage', true);
-    statusBar.render(lastState, showInStatus && meta ? usageCache.get(meta.id) : undefined);
+    statusBar.render(lastState, showInStatus && meta ? usageCache.get(meta.id) : undefined, meta ? capStatusesOf(ctx, meta) : []);
     sidebar.update(
       buildViewModel(lastState, vault.list(), usageCache, usageEnabled(), Date.now(), {
         remote: vault.remote(),
+        caps: (m, now) => capStatusesOf(ctx, m, now),
         activity,
         usageUnavailable: (id) => usage.unavailable(id),
         privateHistory: privateOn,
@@ -153,6 +169,9 @@ export function activate(context: vscode.ExtensionContext): void {
     showLog: () => output.show(),
     diagnostics: () => diagnosticsReport(),
     configDir: paths.configDir,
+    usageCache,
+    capReleases,
+    capMargin: () => Math.max(0, config().get<number>('usageLimit.warnBefore', 10)),
     async refresh(force = false) {
       try {
         if (await vault.applyDirectory().catch((err) => void logger.warn(`Account sync: ${(err as Error).message}`))) {
@@ -174,6 +193,9 @@ export function activate(context: vscode.ExtensionContext): void {
           void usage
             .refresh(state, force)
             .then(async (changed) => {
+              // Outra janela do VS Code pode ter gravado o uso: troca automática e limite são conferidos sempre.
+              if (await maybeAutoSwitch()) return;
+              await enforceUsageCap();
               if (!changed) return;
               render();
               await onUsageChanged();
@@ -264,6 +286,7 @@ export function activate(context: vscode.ExtensionContext): void {
       repair: ['tagTeam.repair'],
       refresh: ['tagTeam.refresh'],
       closeSessions: ['tagTeam.terminateSessions'],
+      releaseCap: ['tagTeam.releaseUsageLimit', account],
       settings: ['workbench.action.openSettings', `@ext:${EXTENSION_ID}`],
     };
     const entry = commands[m.type];
@@ -335,7 +358,10 @@ export function activate(context: vscode.ExtensionContext): void {
     const thresholds = config().get<number[]>('alerts.thresholds', [80, 95]);
     const { alerts, seen } = thresholdAlerts(meta.id, snap, thresholds, alertsSent());
     await markSent(seen);
-    for (const alert of alerts) {
+    // Janela com limite próprio: os avisos do limite substituem os gerais a partir de "perto".
+    const caps = capStatusesOf(ctx, meta);
+    const covered = (a: { key: string; threshold: number }) => caps.some((c) => c.key === a.key && !c.released && a.threshold >= c.cap - ctx.capMargin());
+    for (const alert of alerts.filter((a) => !covered(a))) {
       const suggestion = suggestAlternative(meta, vault.list(), usageCache);
       const resets = alert.resetsAt ? vscode.l10n.t('Resets in {0}.', formatCountdown(alert.resetsAt)) : '';
       const message = vscode.l10n.t('{0} of "{1}" is at {2}%. {3}', usageLabel(alert.key), meta.label, alert.pct, resets);
@@ -368,6 +394,109 @@ export function activate(context: vscode.ExtensionContext): void {
     );
   }
 
+  // ---------- limite de uso por conta ----------
+
+  let enforcing = false;
+  /** Conta ativa no limite: bloqueia. Perto do limite: avisa uma vez por janela. */
+  async function enforceUsageCap(): Promise<void> {
+    const meta = activeMeta();
+    if (enforcing || ctx.loginInProgress || !meta || !hasCaps(meta.usageCap)) return;
+    enforcing = true;
+    try {
+      const statuses = capStatusesOf(ctx, meta);
+      if (capBreach(statuses)) {
+        await vscode.commands.executeCommand('tagTeam.internal.lockForUsageCap', meta);
+        return;
+      }
+      const near = capNear(statuses);
+      // Com troca automática e outra conta disponível, ela troca antes do limite: aviso seria ruído.
+      if (!near || (autoMode() !== 'off' && autoSwitchRanks(ctx, meta).some((r) => !r.ineligible))) return;
+      const key = `capNear|${meta.id}|${near.key}|${near.resetsAt ?? 'none'}|${near.cap}`;
+      if (alertsSent().has(key)) return;
+      await markSent([key]);
+      logger.info(`Usage limit warning: "${meta.label}" ${near.key} at ${Math.round(near.pct)}% of its ${near.cap}% limit`);
+      const allow = vscode.l10n.t('Allow more');
+      const suggestion = suggestAlternative(meta, vault.list(), usageCache, { triggerPct: 0 });
+      const switchLabel = suggestion ? vscode.l10n.t('Switch to "{0}" ({1}%)', suggestion.account.label, Math.round(suggestion.pct)) : undefined;
+      void vscode.window
+        .showWarningMessage(
+          `${vscode.l10n.t('"{0}" is close to the usage limit set for it; at the limit Claude Code is logged out of it.', meta.label)} ${describeCap(near)}`,
+          allow,
+          ...(switchLabel ? [switchLabel] : []),
+        )
+        .then((c) => {
+          if (c === allow) void vscode.commands.executeCommand('tagTeam.releaseUsageLimit', meta);
+          else if (c && suggestion) void vscode.commands.executeCommand('tagTeam.internal.switchToAccount', suggestion.account);
+        });
+    } finally {
+      enforcing = false;
+    }
+  }
+
+  /**
+   * Conta bloqueada pelo limite: volta sozinha quando a janela vira. Se ninguém está usando e ela
+   * tem PIN, depois do tempo de bloqueio automático passa a pedir o PIN (como no bloqueio por inatividade).
+   */
+  async function checkCapLock(): Promise<void> {
+    const state = lastState;
+    if (state?.kind !== 'locked' || state.reason !== 'usageCap' || ctx.loginInProgress) return;
+    const meta = vault.find(state.meta.id);
+    if (!meta) return;
+    const minutes = config().get<number>('pin.autoLockMinutes', 30);
+    const last = lastActivityAt();
+    if (meta.locked && minutes > 0 && !isPresent() && last && Date.now() - last >= minutes * MINUTE_MS) {
+      await vault.setLockedId(meta.id, 'pin');
+      logger.info(`"${meta.label}" stays locked by PIN after ${minutes} min away`);
+      await ctx.refresh();
+      return;
+    }
+    if (capBreach(capStatusesOf(ctx, meta))) {
+      // Bloqueada porque não havia outra conta; se surgiu uma (janela dela renovou), troca para ela.
+      const best = autoMode() !== 'off' ? autoSwitchRanks(ctx, meta).find((r) => !r.ineligible) : undefined;
+      if (best) await runAutoSwitch(meta, best.account, 'limit', false);
+      return;
+    }
+    // Outra janela do VS Code pode ter restaurado (ou alguém trocado de conta) desde a última leitura.
+    const fresh = await switcher.state();
+    if (fresh.kind !== 'locked' || fresh.reason !== 'usageCap' || fresh.meta.id !== meta.id) return void (await ctx.refresh());
+    await switcher.switchTo(meta.id);
+    logger.info(`Usage window of "${meta.label}" reset; login restored`);
+    await ctx.refresh(true);
+    void vscode.window.showInformationMessage(vscode.l10n.t('The usage window of "{0}" reset; Claude Code can use it again.', meta.label));
+  }
+
+  // ---------- troca automática entre contas da mesma pessoa ----------
+
+  const autoMode = () => config().get<AutoSwitchMode>('autoSwitch.mode', 'off');
+
+  /** Decide e troca se for o caso. True se trocou. */
+  async function maybeAutoSwitch(): Promise<boolean> {
+    const mode = autoMode();
+    const meta = activeMeta();
+    if (mode === 'off' || !meta || ctx.loginInProgress || !usageEnabled()) return false;
+    const decision = decideAutoSwitch(autoSwitchRanks(ctx, meta), mode);
+    if (!decision) return false;
+    const last = context.globalState.get<number>(LAST_AUTO_SWITCH_KEY) ?? 0;
+    if (decision.reason === 'expiring' && Date.now() - last < SMART_COOLDOWN_MS) return false;
+    // Estourou o limite próprio: as sessões são fechadas, senão continuariam gastando acima dele.
+    const close = !!capBreach(capStatusesOf(ctx, meta));
+    return runAutoSwitch(meta, decision.target.account, decision.reason, close);
+  }
+
+  async function runAutoSwitch(from: AccountMeta, target: AccountMeta, reason: 'limit' | 'expiring', close: boolean): Promise<boolean> {
+    // Uma janela do VS Code por vez; quem chega depois vê que a conta já mudou.
+    const switched = await withFileLock(autoSwitchLockFile, async () => {
+      const fresh = await switcher.state();
+      const freshId = fresh.kind === 'ok' || fresh.kind === 'locked' ? fresh.meta.id : undefined;
+      if (freshId !== from.id) return false;
+      const ok = await vscode.commands.executeCommand<boolean>('tagTeam.internal.autoSwitch', target, from, reason, close);
+      if (ok) await context.globalState.update(LAST_AUTO_SWITCH_KEY, Date.now());
+      else logThrottled('debug', `autoswitch-skip:${target.id}`, `Auto-switch to "${target.label}" skipped (private history on with open sessions, or switch failed)`);
+      return ok;
+    });
+    return !!switched;
+  }
+
   // ---------- presença: quem está usando, bloqueio automático, tempo de uso ----------
 
   function lastActivityAt(): number | undefined {
@@ -393,7 +522,11 @@ export function activate(context: vscode.ExtensionContext): void {
       const current = activeId ? vault.find(activeId) : undefined;
       const items: Item[] = [];
       if (state.kind === 'locked') {
-        items.push({ label: `$(unlock) ${vscode.l10n.t('Unlock "{0}"', state.meta.label)}`, description: vscode.l10n.t('asks for the PIN'), run: () => vscode.commands.executeCommand('tagTeam.unlock') });
+        items.push(
+          state.reason === 'usageCap'
+            ? { label: `$(unlock) ${vscode.l10n.t('Allow "{0}" over its limit', state.meta.label)}`, description: vscode.l10n.t('usage limit reached'), run: () => vscode.commands.executeCommand('tagTeam.unlock') }
+            : { label: `$(unlock) ${vscode.l10n.t('Unlock "{0}"', state.meta.label)}`, description: vscode.l10n.t('asks for the PIN'), run: () => vscode.commands.executeCommand('tagTeam.unlock') },
+        );
       } else if (current) {
         items.push({ label: `$(check) ${vscode.l10n.t('Continue as "{0}"', current.label)}`, description: current.email });
       }
@@ -416,6 +549,9 @@ export function activate(context: vscode.ExtensionContext): void {
   }
 
   async function tick(): Promise<void> {
+    await checkCapLock().catch((err) => logger.warn(`Usage limit check failed: ${(err as Error).message}`));
+    // Conta com limite ou troca automática ligada: lê o uso a cada minuto mesmo com o VS Code em segundo plano (o Claude Code pode estar num terminal).
+    if (usageEnabled() && (hasCaps(activeMeta()?.usageCap) || autoMode() !== 'off') && !vscode.window.state.focused) scheduleRefresh();
     if (isPresent()) {
       markActivity();
       const meta = activeMeta();
@@ -508,6 +644,9 @@ export function activate(context: vscode.ExtensionContext): void {
       'usage.enabled',
       'alerts.enabled',
       'alerts.thresholds',
+      'usageLimit.warnBefore',
+      'autoSwitch.mode',
+      'autoSwitch.minRoom',
       'keepAlive.enabled',
       'keepAlive.renewDaysBefore',
       'privateHistory.enabled',

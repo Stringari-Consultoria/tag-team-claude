@@ -13,7 +13,7 @@ describe('Tag Team (e2e)', () => {
 
   it('registers the main commands', async () => {
     const commands = await vscode.commands.getCommands(true);
-    for (const c of ['tagTeam.switch', 'tagTeam.toggleLast', 'tagTeam.saveCurrent', 'tagTeam.add', 'tagTeam.lock', 'tagTeam.unlock', 'tagTeam.diagnostics', 'tagTeam.enablePrivateHistory', 'tagTeam.terminateSessions']) {
+    for (const c of ['tagTeam.switch', 'tagTeam.toggleLast', 'tagTeam.saveCurrent', 'tagTeam.add', 'tagTeam.lock', 'tagTeam.unlock', 'tagTeam.diagnostics', 'tagTeam.enablePrivateHistory', 'tagTeam.terminateSessions', 'tagTeam.setUsageLimit', 'tagTeam.releaseUsageLimit', 'tagTeam.showAutoSwitchRanking']) {
       assert.ok(commands.includes(c), `missing command ${c}`);
     }
   });

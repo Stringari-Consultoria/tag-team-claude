@@ -3,14 +3,14 @@ import { FileCredentialStore, type CredentialStore } from './credentialStore';
 import type { ClaudePaths } from './paths';
 import type { IdentifyTokenOwner, TokenOwner } from './profile';
 import type { RefreshTokens } from './tokenRefresh';
-import { accountId, type AccountMeta, type AccountSnapshot, type Vault } from './vault';
+import { accountId, type AccountMeta, type AccountSnapshot, type LockReason, type Vault } from './vault';
 
 export class AccountNotFoundError extends Error {}
 export class InconsistentLoginError extends Error {}
 
 /**
  * - loggedOut: sem credenciais.
- * - locked: a extensão tirou o login dos arquivos (bloqueio por inatividade de conta com PIN).
+ * - locked: a extensão tirou o login dos arquivos (inatividade de conta com PIN, ou limite de uso atingido).
  * - unsaved: login consistente de uma conta que não está no cofre.
  * - ok: login consistente de uma conta salva (snapshot já atualizado).
  * - mismatch: os tokens em disco não são da conta do perfil (`expected`). Acontece quando uma sessão
@@ -19,8 +19,8 @@ export class InconsistentLoginError extends Error {}
  */
 export type ActiveState =
   | { kind: 'loggedOut' }
-  /** Bloqueada por inatividade: sem login nos arquivos do Claude Code; desbloqueia com o PIN. */
-  | { kind: 'locked'; meta: AccountMeta }
+  /** Sem login nos arquivos do Claude Code. `pin`: desbloqueia com o PIN; `usageCap`: liberando o uso acima do limite. */
+  | { kind: 'locked'; meta: AccountMeta; reason: LockReason }
   | { kind: 'unsaved'; snapshot: AccountSnapshot }
   | { kind: 'ok'; meta: AccountMeta; snapshot: AccountSnapshot }
   | { kind: 'mismatch'; profile?: OauthAccount; expected?: AccountMeta; tokenOwner?: AccountMeta };
@@ -156,15 +156,15 @@ export class Switcher {
 
   /**
    * Tira o login da conta ativa dos arquivos do Claude Code, mantendo os tokens no cofre.
-   * Usado no bloqueio por inatividade; `switchTo` desbloqueia.
+   * Usado no bloqueio por inatividade e no limite de uso; `switchTo` desbloqueia.
    */
-  lock(): Promise<AccountMeta | undefined> {
+  lock(reason: LockReason = 'pin'): Promise<AccountMeta | undefined> {
     return this.serialize(async () => {
       const state = await this.reconcile();
       if (state.kind !== 'ok') return undefined;
       await this.credentials.clear();
       await patchOauthAccount(this.paths, undefined);
-      await this.vault.setLockedId(state.meta.id);
+      await this.vault.setLockedId(state.meta.id, reason);
       return state.meta;
     });
   }
@@ -175,7 +175,7 @@ export class Switcher {
     const locked = lockedId ? this.vault.find(lockedId) : undefined;
 
     if (!credentials) {
-      if (locked && !profile) return { kind: 'locked', meta: locked };
+      if (locked && !profile) return { kind: 'locked', meta: locked, reason: this.vault.lockReason() };
       return { kind: 'loggedOut' };
     }
     if (!profile) {
@@ -184,7 +184,7 @@ export class Switcher {
       if (locked) {
         // Uma sessão antiga não pode desfazer o bloqueio.
         await this.credentials.clear();
-        return { kind: 'locked', meta: locked };
+        return { kind: 'locked', meta: locked, reason: this.vault.lockReason() };
       }
       return { kind: 'mismatch', tokenOwner };
     }

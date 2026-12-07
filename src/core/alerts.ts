@@ -50,7 +50,7 @@ export function resetReminderAt(snapshot: UsageSnapshot, minPct: number, now = D
   return w.resetsAt;
 }
 
-function sameOwner(a: AccountMeta, b: AccountMeta): boolean {
+export function sameOwner(a: AccountMeta, b: AccountMeta): boolean {
   const x = a.owner?.trim().toLowerCase();
   return !!x && x === b.owner?.trim().toLowerCase();
 }

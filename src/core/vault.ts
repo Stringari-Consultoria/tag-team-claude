@@ -1,6 +1,7 @@
 import type { AccountDirectory, SyncedAccount } from './accountSync';
 import type { CredentialsFile, OauthAccount } from './claudeFiles';
 import { hashPin, verifyPin, type PinHash } from './pin';
+import type { UsageCaps } from './usageCap';
 
 /** Subconjunto de vscode.SecretStorage (permite testar sem o VS Code). */
 export interface SecretStore {
@@ -40,7 +41,12 @@ export interface AccountMeta {
   owner?: string;
   /** Versão da lista sincronizada (updatedAt) já aplicada a esta conta nesta máquina. */
   syncedAt?: number;
+  /** Limite de uso definido para a conta (% do limite do plano, por janela). Ao atingir, a conta é bloqueada. */
+  usageCap?: UsageCaps;
 }
+
+/** Por que a conta foi bloqueada: inatividade (pede PIN) ou limite de uso atingido (libera sem PIN). */
+export type LockReason = 'pin' | 'usageCap';
 
 export type TokenHealth = 'ok' | 'expiring' | 'expired' | 'unknown';
 
@@ -55,6 +61,7 @@ export function tokenHealth(meta: AccountMeta, now = Date.now()): TokenHealth {
 
 const INDEX_KEY = 'tagTeam.index';
 const LOCKED_KEY = 'tagTeam.lockedAccount';
+const LOCK_REASON_KEY = 'tagTeam.lockReason';
 const PREVIOUS_KEY = 'tagTeam.previousAccount';
 const SECRET_PREFIX = 'tagTeam.account:';
 const PIN_PREFIX = 'tagTeam.pin:';
@@ -104,6 +111,7 @@ export class Vault {
       locked: existing?.locked ?? (synced?.pin ? true : undefined),
       renewedAt: existing?.renewedAt,
       owner: existing?.owner ?? synced?.owner,
+      usageCap: existing?.usageCap ?? synced?.usageCap,
       syncedAt: existing?.syncedAt ?? synced?.updatedAt,
     };
     // Segredo primeiro: se falhar, o índice não aponta para uma conta sem token.
@@ -130,8 +138,14 @@ export class Vault {
     return this.state.get<string>(LOCKED_KEY);
   }
 
-  async setLockedId(id: string | undefined): Promise<void> {
+  /** Motivo do bloqueio atual (contas bloqueadas antes desta versão: PIN). */
+  lockReason(): LockReason {
+    return this.state.get<LockReason>(LOCK_REASON_KEY) ?? 'pin';
+  }
+
+  async setLockedId(id: string | undefined, reason: LockReason = 'pin'): Promise<void> {
     await this.state.update(LOCKED_KEY, id);
+    await this.state.update(LOCK_REASON_KEY, id ? reason : undefined);
   }
 
   /** Conta usada antes da atual, para o atalho de alternar. */
@@ -144,9 +158,9 @@ export class Vault {
     await this.state.update(PREVIOUS_KEY, id);
   }
 
-  async updateMeta(id: string, patch: Partial<Pick<AccountMeta, 'label' | 'renewedAt' | 'needsLogin' | 'owner'>>): Promise<void> {
+  async updateMeta(id: string, patch: Partial<Pick<AccountMeta, 'label' | 'renewedAt' | 'needsLogin' | 'owner' | 'usageCap'>>): Promise<void> {
     await this.writeIndex(this.list().map((a) => (a.id === id ? { ...a, ...patch } : a)));
-    if ('label' in patch || 'owner' in patch) await this.publish(id);
+    if ('label' in patch || 'owner' in patch || 'usageCap' in patch) await this.publish(id);
   }
 
   /**
@@ -208,7 +222,9 @@ export class Vault {
       else await this.secrets.delete(PIN_PREFIX + meta.id);
       await this.writeIndex(
         this.list().map((a) =>
-          a.id === meta.id ? { ...a, label: entry.label, owner: entry.owner, locked: entry.pin ? true : undefined, syncedAt: entry.updatedAt } : a,
+          a.id === meta.id
+            ? { ...a, label: entry.label, owner: entry.owner, usageCap: entry.usageCap, locked: entry.pin ? true : undefined, syncedAt: entry.updatedAt }
+            : a,
         ),
       );
     }
@@ -226,6 +242,7 @@ export class Vault {
       organizationName: meta.organizationName,
       subscriptionType: meta.subscriptionType,
       owner: meta.owner,
+      usageCap: meta.usageCap,
       pin: rawPin ? (JSON.parse(rawPin) as PinHash) : undefined,
     });
     if (stamp === undefined) return meta;

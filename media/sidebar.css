@@ -172,11 +172,26 @@ button:focus-visible,
 .meter-top .pct.danger { color: var(--danger); }
 
 .track {
+  position: relative;
   height: 6px;
   border-radius: 999px;
   background: var(--track);
   overflow: hidden;
 }
+
+/* limite definido para a conta */
+.cap-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--cap, 100%);
+  width: 2px;
+  margin-left: -1px;
+  background: var(--vscode-foreground);
+  opacity: 0.6;
+}
+
+.cap-mark.released { opacity: 0.25; }
 
 .fill {
   height: 100%;

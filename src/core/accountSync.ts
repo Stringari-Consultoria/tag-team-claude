@@ -1,4 +1,5 @@
 import type { PinHash } from './pin';
+import type { UsageCaps } from './usageCap';
 import type { KeyValueStore } from './vault';
 
 /**
@@ -13,6 +14,8 @@ export interface SyncedAccount {
   organizationName?: string;
   subscriptionType?: string;
   owner?: string;
+  /** Limite de uso da conta (vale em todas as máquinas). */
+  usageCap?: UsageCaps;
   /** Hash scrypt do PIN (o PIN em si nunca é guardado). */
   pin?: PinHash;
   updatedAt: number;
@@ -24,7 +27,7 @@ export const SYNC_ACCOUNTS_KEY = 'tagTeam.sync.accounts';
 /** Marcas de remoção mais velhas que isso são descartadas. */
 const TOMBSTONE_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
-export type SyncFields = Pick<SyncedAccount, 'label' | 'email' | 'organizationName' | 'subscriptionType' | 'owner' | 'pin'>;
+export type SyncFields = Pick<SyncedAccount, 'label' | 'email' | 'organizationName' | 'subscriptionType' | 'owner' | 'usageCap' | 'pin'>;
 
 /** Lista de contas compartilhada entre as máquinas do usuário via Settings Sync. */
 export class AccountDirectory {

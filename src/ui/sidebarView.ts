@@ -12,6 +12,7 @@ export type SidebarMessage =
   | { type: 'loginRemote'; id: string }
   | { type: 'remoteActions'; id: string }
   | { type: 'closeSessions' }
+  | { type: 'releaseCap'; id: string }
   | { type: 'add' }
   | { type: 'saveCurrent' }
   | { type: 'repair' }

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.11.0
+- **Usage cap per account:** set how much of the plan an account may use, per window (5-hour session and/or weekly, 1–99%), from **Usage limit…** in the account's ⋯ menu or the **Set Usage Limit for an Account** command. The cap syncs to your other machines like the nickname and owner.
+  - A few points before the cap (`tagTeam.usageLimit.warnBefore`, default 10), Tag Team warns with an **Allow more** button.
+  - At the cap, Claude Code is logged out of the account and its open sessions are closed. The account shows as "limit reached" until the window resets (the login comes back by itself), someone clicks **Allow more**, or another account is picked.
+  - **Allow more** does not ask for the PIN and lasts until the window resets. Switching to an account that is over its cap asks to allow more first.
+  - Bars show a mark at the cap, and their colors are relative to it.
+- **Auto-switch between your own accounts** (`tagTeam.autoSwitch.mode`, off by default). Only accounts with the same owner as the active one are used, never other people's.
+  - `atLimit`: when the active account has less than `tagTeam.autoSwitch.minRoom` points left (default 5) in the 5-hour or weekly window (or under its own cap), Claude Code switches to the best-ranked account.
+  - `smart`: also switches ahead of time when another account has clearly more capacity about to renew (at most every 20 minutes).
+  - Ranking: free room in each window × the share of that window already passed. Room that is lost on renewal soon comes first, for the 5-hour and the weekly windows alike.
+  - Open sessions keep the previous account until restarted. They are closed only when it passed its own usage cap. With private history on and sessions open, Tag Team does not switch by itself.
+  - When an account is locked at its cap and another account becomes available, Tag Team switches to it.
+  - New command **Show Auto-Switch Ranking**.
+- Usage of idle accounts is read more often: every 5 minutes (was 10), and every 2 minutes with auto-switch on, so the ranking works with fresher numbers.
+
 ## 0.10.4
 - **Persistent log:** Tag Team now keeps a log file that survives VS Code restarts (`tag-team.log` in its global storage, rotated at 1 MB). Emails are masked, and anything that looks like a token is removed before writing. It records:
   - login state changes (active, swapped, locked, logged out);

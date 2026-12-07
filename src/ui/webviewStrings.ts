@@ -70,5 +70,11 @@ export function webviewStrings(): Record<string, string> {
     remoteEmpty: vscode.l10n.t('Your accounts from other machines are here. Log in once on this machine to use them.'),
     loginHere: vscode.l10n.t('Sign in'),
     loginHereWith: vscode.l10n.t('Log in on this machine with {0}'),
+    limitPct: vscode.l10n.t('Limit {0}%'),
+    limitReleased: vscode.l10n.t('Limit {0}% · allowed over'),
+    allowMore: vscode.l10n.t('Allow more'),
+    allowMoreThanLimit: vscode.l10n.t('Allow more than the limit'),
+    capLockedTitle: vscode.l10n.t('Usage limit reached'),
+    capLockedDetail: vscode.l10n.t('"{0}" reached the usage limit set for it. Claude Code is logged out of it until the window resets, someone allows more, or another account is picked.'),
   };
 }

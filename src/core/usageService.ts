@@ -6,8 +6,8 @@ import { accountId, type Vault } from './vault';
 export interface UsageServiceOptions {
   /** Intervalo mínimo entre consultas da conta ativa. */
   activeIntervalMs?: number;
-  /** Intervalo mínimo para contas paradas (usam o access token salvo enquanto ele valer). */
-  inactiveIntervalMs?: number;
+  /** Intervalo mínimo para contas paradas (usam o access token salvo enquanto ele valer). Função: relida a cada consulta. */
+  inactiveIntervalMs?: number | (() => number);
   /** Cache que o Claude Code grava; evita rede e cobre a conta ativa com token vencido. */
   readClaudeCache?: () => Promise<ClaudeUsageCache | undefined>;
   now?: () => number;
@@ -21,7 +21,7 @@ export class UsageService {
   private readonly inflight = new Set<string>();
   private readonly failures = new Map<string, number>();
   private readonly activeIntervalMs: number;
-  private readonly inactiveIntervalMs: number;
+  private readonly inactiveIntervalMs: () => number;
   private readonly now: () => number;
 
   constructor(
@@ -31,7 +31,8 @@ export class UsageService {
     private readonly options: UsageServiceOptions = {},
   ) {
     this.activeIntervalMs = options.activeIntervalMs ?? 60 * 1000;
-    this.inactiveIntervalMs = options.inactiveIntervalMs ?? 10 * 60 * 1000;
+    const inactive = options.inactiveIntervalMs ?? 5 * 60 * 1000;
+    this.inactiveIntervalMs = typeof inactive === 'function' ? inactive : () => inactive;
     this.now = options.now ?? Date.now;
   }
 
@@ -46,7 +47,7 @@ export class UsageService {
         const active = meta.id === activeId;
         if (this.inflight.has(meta.id)) return false;
         const now = this.now();
-        const interval = active ? this.activeIntervalMs : this.inactiveIntervalMs;
+        const interval = active ? this.activeIntervalMs : this.inactiveIntervalMs();
         if (!force && now - (this.lastAttempt.get(meta.id) ?? 0) < interval) return false;
         this.lastAttempt.set(meta.id, now);
         this.inflight.add(meta.id);

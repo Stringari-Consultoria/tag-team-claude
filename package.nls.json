@@ -86,5 +86,16 @@
   "cmd.loginRemote": "Log In on This Machine",
   "cmd.remoteActions": "Synced Account Actions",
   "cmd.releaseRefreshLock": "Release Claude Login Lock",
-  "cmd.openLogFile": "Open Full Log"
+  "cmd.openLogFile": "Open Full Log",
+  "cmd.setUsageLimit": "Set Usage Limit for an Account",
+  "cmd.releaseUsageLimit": "Allow an Account over Its Usage Limit",
+  "cmd.internal.lockForUsageCap": "Lock Account at Usage Limit (internal)",
+  "cfg.usageLimitWarn": "How many percentage points before an account's own usage limit (set with **Set Usage Limit for an Account**) Tag Team warns, with a button to allow more. At the limit, Claude Code is logged out of the account and its sessions are closed until the window resets or someone allows more.",
+  "cmd.showAutoSwitchRanking": "Show Auto-Switch Ranking",
+  "cmd.internal.autoSwitch": "Auto-Switch Account (internal)",
+  "cfg.autoSwitch": "Switch Claude Code between accounts **of the same person** (same owner, set with **Set owner**) automatically. Accounts of other people are never used: rotating other people's accounts to dodge limits goes against Anthropic's terms. Open sessions keep the previous account until restarted, except when it passed its own usage limit (then they are closed). Run **Show Auto-Switch Ranking** to see the order.",
+  "cfg.autoSwitch.off": "Never switch by itself.",
+  "cfg.autoSwitch.atLimit": "Switch when the active account runs out of room (plan limit or its own usage limit), to the account whose free capacity renews soonest.",
+  "cfg.autoSwitch.smart": "Also switch ahead of time to spend first the capacity that renews soonest (5-hour and weekly), at most once every 20 minutes.",
+  "cfg.autoSwitchMinRoom": "Percentage points of room an account needs in each window (5-hour and weekly, up to its own usage limit) to count as usable. The active account switches away when it has less."
 }

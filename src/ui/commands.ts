@@ -4,9 +4,12 @@ import { MIN_PIN_LENGTH } from '../core/pin';
 import type { PrivateHistory } from '../core/privateHistory';
 import { clearRefreshLock, LOCK_STALE_MS, refreshLockInfo } from '../core/claudeLock';
 import { findClaudeProcesses, terminateClaudeProcesses, type ClaudeProcess } from '../core/processGuard';
+import { rankAccounts, type AccountRank, type Ineligible, type WindowRoom } from '../core/autoSwitch';
 import type { ActiveState, Switcher } from '../core/switcher';
+import type { UsageCache } from '../core/usage';
+import { CAP_KEYS, capBreach, capStatuses, hasCaps, normalizeCap, releaseUntil, type CapKey, type CapReleases, type CapStatus, type UsageCaps } from '../core/usageCap';
 import { accountId, defaultLabel, tokenHealth, type AccountMeta, type Vault } from '../core/vault';
-import { accountLabel, describeAccount, formatDate } from './format';
+import { accountLabel, describeAccount, formatCountdown, formatDate, usageLabel } from './format';
 import { openLoginTerminal } from './loginTerminal';
 
 
@@ -27,6 +30,12 @@ export interface CommandContext {
   configDir: string;
   /** Arquivo do log persistente. */
   logFile: string;
+  /** Último uso conhecido de cada conta. */
+  usageCache: UsageCache;
+  /** Liberações de uso acima do limite da conta. */
+  capReleases: CapReleases;
+  /** Quantos pontos antes do limite a conta conta como "perto". */
+  capMargin(): number;
 }
 
 interface AccountPick extends vscode.QuickPickItem {
@@ -39,6 +48,67 @@ const LOGIN_TIMEOUT_MS = 10 * 60 * 1000;
 const LOGIN_POLL_MS = 1500;
 const PIN_ATTEMPTS = 3;
 const WRONG_PIN_DELAY_MS = 1000;
+
+/** Situação dos limites de uso de uma conta, com o uso guardado e as liberações. */
+export function capStatusesOf(ctx: Pick<CommandContext, 'usageCache' | 'capReleases' | 'capMargin'>, meta: AccountMeta, now = Date.now()): CapStatus[] {
+  return capStatuses(meta.usageCap, ctx.usageCache.get(meta.id), ctx.capReleases.checker(meta.id, now), ctx.capMargin(), now);
+}
+
+/** "Sessão (5h): 82% de 80%, volta em 1h 10m" */
+export function describeCap(s: CapStatus, now = Date.now()): string {
+  const resets = s.resetsAt && s.resetsAt > now ? ` · ${vscode.l10n.t('resets in {0}', formatCountdown(s.resetsAt, now))}` : '';
+  return `${vscode.l10n.t('{0}: {1}% of the {2}% limit', usageLabel(s.key), Math.round(s.pct), s.cap)}${resets}`;
+}
+
+/** "5h 80% · Semanal 90%" */
+export function describeCaps(caps: UsageCaps | undefined): string | undefined {
+  if (!hasCaps(caps)) return undefined;
+  return CAP_KEYS.filter((k) => caps[k] !== undefined)
+    .map((k) => `${usageLabel(k)} ${caps[k]}%`)
+    .join(' · ');
+}
+
+/** Ranking da troca automática a partir da conta `active` (teto de cada conta = limite próprio não liberado, ou 100). */
+export function autoSwitchRanks(ctx: Pick<CommandContext, 'usageCache' | 'capReleases' | 'capMargin' | 'vault'>, active: AccountMeta, now = Date.now()): AccountRank[] {
+  const minRoom = Math.max(0, config().get<number>('autoSwitch.minRoom', 5));
+  return rankAccounts(active, ctx.vault.list(), ctx.usageCache, {
+    minRoom,
+    now,
+    limitOf: (meta, key) => {
+      const c = capStatusesOf(ctx, meta, now).find((s) => s.key === key);
+      return c && !c.released ? c.cap : 100;
+    },
+  });
+}
+
+/** "5h: 40% livre, renova em 1h 10m · Semanal: 60% livre, renova em 2d 3h" */
+export function describeRooms(rooms: WindowRoom[], now = Date.now()): string {
+  return rooms
+    .map((r) => {
+      const free = vscode.l10n.t('{0}: {1}% free', usageLabel(r.key), Math.round(r.room));
+      return r.resetsAt ? `${free}, ${vscode.l10n.t('renews in {0}', formatCountdown(r.resetsAt, now))}` : free;
+    })
+    .join(' · ');
+}
+
+function ineligibleText(reason: Ineligible): string {
+  switch (reason) {
+    case 'active':
+      return vscode.l10n.t('in use');
+    case 'noOwner':
+      return vscode.l10n.t('set the owner of the active account to enable auto-switch');
+    case 'otherOwner':
+      return vscode.l10n.t("another person's account: never used automatically");
+    case 'expired':
+      return vscode.l10n.t('login expired');
+    case 'noUsage':
+      return vscode.l10n.t('no usage reading yet');
+    case 'full':
+      return vscode.l10n.t('no room left');
+    case 'pin':
+      return vscode.l10n.t('protected by PIN (the active account has none)');
+  }
+}
 
 export function activeIdOf(state: ActiveState): string | undefined {
   if (state.kind === 'ok' || state.kind === 'unsaved') return accountId(state.snapshot.oauthAccount);
@@ -275,6 +345,11 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
 
   async function switchToAccount(target: AccountMeta, state?: ActiveState): Promise<void> {
     state ??= await switcher.state();
+    // Bloqueada pelo limite: voltar para ela é liberar o uso acima do limite.
+    if (state.kind === 'locked' && state.reason === 'usageCap' && state.meta.id === target.id) {
+      await allowOverLimit(target);
+      return;
+    }
     if (target.id === activeIdOf(state) && state.kind !== 'mismatch' && state.kind !== 'locked') {
       vscode.window.showInformationMessage(vscode.l10n.t('"{0}" is already the active account.', target.label));
       return;
@@ -297,6 +372,8 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
       }
     }
     if (!(await unlock(target, vscode.l10n.t('switch to this account')))) return;
+    // Sem liberar, a conta seria bloqueada de novo na próxima leitura de uso.
+    if (capBreach(capStatusesOf(ctx, target)) && !(await allowOverLimit(target))) return;
 
     if (state.kind === 'unsaved') {
       const saveAndSwitch = vscode.l10n.t('Save and switch');
@@ -573,11 +650,193 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
       vscode.window.showInformationMessage(vscode.l10n.t('No account is locked.'));
       return;
     }
+    if (state.reason === 'usageCap') {
+      await allowOverLimit(state.meta);
+      return;
+    }
     if (!(await unlock(state.meta, vscode.l10n.t('unlock')))) return;
+    if (capBreach(capStatusesOf(ctx, state.meta)) && !(await allowOverLimit(state.meta))) return;
     await switcher.switchTo(state.meta.id);
     await syncPrivateHistory(state.meta.id);
     ctx.log(`Unlocked "${state.meta.label}"`);
     await ctx.refresh();
+  }
+
+  // ---------- limite de uso por conta ----------
+
+  async function setUsageLimit(arg?: AccountMeta): Promise<void> {
+    const account = await pickAccount(vscode.l10n.t('Set the usage limit of which account?'), arg);
+    if (!account) return;
+    const current: UsageCaps = { ...vault.find(account.id)?.usageCap };
+    type Item = vscode.QuickPickItem & { key: CapKey };
+    const items: Item[] = CAP_KEYS.map((key) => ({
+      key,
+      label: usageLabel(key),
+      description: current[key] !== undefined ? vscode.l10n.t('limit {0}%', current[key]) : vscode.l10n.t('no limit'),
+    }));
+    const pick = await vscode.window.showQuickPick(items, {
+      title: vscode.l10n.t('Usage limit of "{0}"', account.label),
+      placeHolder: vscode.l10n.t('Which window? When the account reaches its limit, Claude Code is logged out of it.'),
+    });
+    if (!pick) return;
+    const parse = (v: string) => normalizeCap(Number(v.trim().replace('%', '')));
+    const value = await vscode.window.showInputBox({
+      title: vscode.l10n.t('{0} limit of "{1}"', usageLabel(pick.key), account.label),
+      prompt: vscode.l10n.t(
+        'Percentage of the plan limit this account may use (1–99). When reached, Claude Code is logged out of it and its sessions are closed until the window resets or someone allows more. Leave empty for no limit.',
+      ),
+      value: current[pick.key]?.toString() ?? '',
+      ignoreFocusOut: true,
+      validateInput: (v) => (v.trim() === '' || parse(v) !== undefined ? undefined : vscode.l10n.t('Enter a number from 1 to 99, or leave it empty')),
+    });
+    if (value === undefined) return;
+    const cap = value.trim() === '' ? undefined : parse(value);
+    if (cap === undefined) delete current[pick.key];
+    else current[pick.key] = cap;
+    await vault.updateMeta(account.id, { usageCap: hasCaps(current) ? current : undefined });
+    // Limite novo vale na hora, mesmo que alguém tenha liberado antes.
+    await ctx.capReleases.clear(account.id);
+    ctx.log(`Usage limit of "${account.label}": ${describeCaps(current) ?? 'none'}`);
+    await ctx.refresh(true);
+    if (cap === undefined) {
+      vscode.window.showInformationMessage(vscode.l10n.t('"{0}" has no {1} limit now.', account.label, usageLabel(pick.key)));
+      return;
+    }
+    vscode.window.showInformationMessage(vscode.l10n.t('"{0}" may use up to {1}% of the {2} window. Tag Team warns {3} points before.', account.label, cap, usageLabel(pick.key), ctx.capMargin()));
+    if (!config().get<boolean>('usage.enabled', true)) {
+      vscode.window.showWarningMessage(vscode.l10n.t('Usage limits need the "tagTeam.usage.enabled" setting on.'));
+    }
+  }
+
+  async function releaseUsageLimit(arg?: AccountMeta): Promise<void> {
+    const account = await pickAccount(vscode.l10n.t('Allow which account to go over its usage limit?'), arg);
+    if (account) await allowOverLimit(account);
+  }
+
+  /**
+   * Libera o uso acima do limite até a janela virar (sem PIN, por escolha do dono da conta).
+   * Se a conta estava bloqueada pelo limite, devolve o login ao Claude Code. True se liberou.
+   */
+  async function allowOverLimit(account: AccountMeta): Promise<boolean> {
+    const meta = vault.find(account.id) ?? account;
+    const state = await switcher.state();
+    const capLocked = state.kind === 'locked' && state.reason === 'usageCap' && state.meta.id === meta.id;
+    const statuses = capStatusesOf(ctx, meta).filter((s) => !s.released);
+    // Libera as janelas perto/acima do limite; se nenhuma está, as que têm limite.
+    const pressing = statuses.filter((s) => s.level !== 'ok');
+    const targets = pressing.length ? pressing : statuses;
+    if (!targets.length && !capLocked) {
+      vscode.window.showInformationMessage(
+        hasCaps(meta.usageCap)
+          ? vscode.l10n.t('"{0}" is already allowed over its limit until the window resets.', meta.label)
+          : vscode.l10n.t('"{0}" has no usage limit.', meta.label),
+      );
+      return hasCaps(meta.usageCap);
+    }
+    if (targets.length) {
+      const allow = vscode.l10n.t('Allow more');
+      const reached = targets.some((s) => s.level === 'reached');
+      const choice = await vscode.window.showWarningMessage(
+        reached ? vscode.l10n.t('"{0}" reached the usage limit set for it.', meta.label) : vscode.l10n.t('Allow "{0}" to use more than its limit?', meta.label),
+        {
+          modal: true,
+          detail: `${targets.map((s) => describeCap(s)).join('\n')}\n\n${vscode.l10n.t('Allowing more lets it use the plan up to 100% until the window resets; then the limit applies again.')}`,
+        },
+        allow,
+      );
+      if (choice !== allow) return false;
+      for (const s of targets) await ctx.capReleases.release(meta.id, s.key, releaseUntil(s.key, s.resetsAt));
+      ctx.log(`Allowed "${meta.label}" over its usage limit: ${targets.map((s) => `${s.key} ${Math.round(s.pct)}%/${s.cap}%`).join(', ')}`);
+    }
+    if (capLocked) {
+      await switcher.switchTo(meta.id);
+      await syncPrivateHistory(meta.id);
+      ctx.log(`Restored the login of "${meta.label}" after allowing more usage`);
+      vscode.window.setStatusBarMessage(`$(check) ${vscode.l10n.t('Claude Code now uses "{0}"', meta.label)}`, 5000);
+    }
+    await ctx.refresh();
+    return true;
+  }
+
+  /** Conta ativa estourou o limite: tira o login do Claude Code e fecha as sessões. */
+  async function lockForUsageCap(meta: AccountMeta): Promise<void> {
+    const breach = capBreach(capStatusesOf(ctx, meta));
+    if (!breach) return;
+    const processes = await findClaudeProcesses();
+    // Só uma janela do VS Code consegue bloquear (nas outras a conta já não está ativa): ela avisa.
+    const locked = await switcher.lock('usageCap');
+    if (!locked || locked.id !== meta.id) return;
+    const closed = processes.length ? await closeSessions(processes) : 0;
+    ctx.log(`Locked "${meta.label}": ${breach.key} at ${Math.round(breach.pct)}% reached its ${breach.cap}% limit; closed ${closed} session(s)`);
+    await ctx.refresh();
+    const allow = vscode.l10n.t('Allow more');
+    const other = vscode.l10n.t('Switch account');
+    // Sem await: a notificação pode ficar aberta por muito tempo e o controller não deve esperar por ela.
+    void vscode.window
+      .showWarningMessage(
+        `${vscode.l10n.t('"{0}" reached its usage limit and Claude Code was logged out of it ({1} session(s) closed).', meta.label, closed)} ${describeCap(breach)}`,
+        allow,
+        other,
+      )
+      .then((choice) => {
+        if (choice === allow) void guarded(async () => void (await allowOverLimit(meta)))();
+        if (choice === other) void guarded(switchAccount)();
+      });
+  }
+
+  // ---------- troca automática ----------
+
+  /**
+   * Troca sem perguntar. Sessões abertas continuam na conta anterior (escolha do usuário), exceto
+   * quando ela estourou o limite próprio (`close`): aí são fechadas, senão continuariam gastando acima dele.
+   * Com histórico privado ligado e sessões abertas, não troca (elas gravariam no histórico da outra conta).
+   */
+  async function autoSwitchTo(target: AccountMeta, from: AccountMeta, reason: 'limit' | 'expiring', close: boolean): Promise<boolean> {
+    const processes = await findClaudeProcesses();
+    if (processes.length && !close && (await ctx.privateHistory.status()) === 'on') return false;
+    if (close && processes.length) await closeSessions(processes);
+    const meta = await switcher.switchTo(target.id);
+    await syncPrivateHistory(meta.id);
+    await ctx.refresh();
+    const rank = autoSwitchRanks(ctx, from).find((r) => r.account.id === meta.id);
+    const rooms = rank?.rooms.length ? ` (${describeRooms(rank.rooms)})` : '';
+    ctx.log(`Auto-switch (${reason}) from "${from.label}" to "${meta.label}"; ${processes.length} open session(s), ${close ? 'closed' : 'kept'}`);
+    const why =
+      reason === 'limit'
+        ? vscode.l10n.t('Auto-switch: "{0}" ran out of room, so Claude Code now uses "{1}"{2}.', from.label, meta.label, rooms)
+        : vscode.l10n.t('Auto-switch: Claude Code now uses "{0}", whose capacity renews sooner{1}.', meta.label, rooms);
+    const kept = processes.length && !close ? ` ${vscode.l10n.t('{0} open session(s) keep using "{1}" until restarted.', processes.length, from.label)}` : '';
+    const back = vscode.l10n.t('Switch back');
+    const ranking = vscode.l10n.t('Show ranking');
+    void vscode.window.showInformationMessage(why + kept, back, ranking).then((c) => {
+      if (c === back) void guarded(async () => switchToAccount(from))();
+      if (c === ranking) void guarded(showAutoSwitchRanking)();
+    });
+    return true;
+  }
+
+  /** Mostra como a troca automática ordena as contas agora, e permite trocar para uma delas. */
+  async function showAutoSwitchRanking(): Promise<void> {
+    const state = await switcher.state();
+    const active = state.kind === 'ok' || state.kind === 'locked' ? state.meta : undefined;
+    if (!active) {
+      vscode.window.showInformationMessage(vscode.l10n.t('No saved account is active.'));
+      return;
+    }
+    const mode = config().get<string>('autoSwitch.mode', 'off');
+    type Item = vscode.QuickPickItem & { account?: AccountMeta };
+    const items: Item[] = autoSwitchRanks(ctx, active).map((r, i) => ({
+      label: `${r.ineligible ? (r.ineligible === 'active' ? '$(check)' : '$(circle-slash)') : `$(arrow-right) ${i + 1}.`} ${r.account.label}`,
+      description: r.rooms.length ? vscode.l10n.t('score {0}', Math.round(r.score)) : undefined,
+      detail: [r.rooms.length ? describeRooms(r.rooms) : '', r.ineligible ? ineligibleText(r.ineligible) : ''].filter(Boolean).join(' — '),
+      account: r.ineligible || r.account.id === active.id ? undefined : r.account,
+    }));
+    const pick = await vscode.window.showQuickPick(items, {
+      title: vscode.l10n.t('Auto-switch ranking (mode: {0})', mode),
+      placeHolder: vscode.l10n.t('Accounts whose free capacity renews sooner come first. Pick one to switch to it now.'),
+      matchOnDetail: true,
+    });
+    if (pick?.account) await switchToAccount(pick.account);
   }
 
   async function terminateSessions(): Promise<void> {
@@ -731,6 +990,10 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
       ...(active && account.locked ? [{ label: `$(lock) ${vscode.l10n.t('Lock now')}`, run: () => lockActive(account) }] : []),
       { label: `$(edit) ${vscode.l10n.t('Rename')}`, run: () => rename(account) },
       { label: `$(person) ${vscode.l10n.t('Set owner')}`, description: account.owner, run: () => setOwner(account) },
+      { label: `$(dashboard) ${vscode.l10n.t('Usage limit…')}`, description: describeCaps(account.usageCap) ?? vscode.l10n.t('no limit'), run: () => setUsageLimit(account) },
+      ...(capStatusesOf(ctx, account).some((s) => s.level !== 'ok' && !s.released)
+        ? [{ label: `$(unlock) ${vscode.l10n.t('Allow more than the limit')}`, description: vscode.l10n.t('until the window resets'), run: () => releaseUsageLimit(account) }]
+        : []),
       account.locked
         ? { label: `$(unlock) ${vscode.l10n.t('Remove PIN')}`, run: () => clearPin(account) }
         : { label: `$(lock) ${vscode.l10n.t('Set PIN')}`, description: vscode.l10n.t('asked to switch, rename, remove and unlock'), run: () => setPin(account) },
@@ -823,5 +1086,19 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     // Usado pelo bloqueio automático do controller.
     vscode.commands.registerCommand('tagTeam.internal.lockActive', guarded(async (meta) => meta && lockActive(meta))),
     vscode.commands.registerCommand('tagTeam.internal.switchToAccount', guarded(async (meta) => meta && switchToAccount(meta))),
+    vscode.commands.registerCommand('tagTeam.setUsageLimit', guarded(setUsageLimit)),
+    vscode.commands.registerCommand('tagTeam.showAutoSwitchRanking', guarded(showAutoSwitchRanking)),
+    // Usado pelo controller; retorna true se trocou.
+    vscode.commands.registerCommand('tagTeam.internal.autoSwitch', async (target: AccountMeta, from: AccountMeta, reason: 'limit' | 'expiring', close: boolean) => {
+      try {
+        return await autoSwitchTo(target, from, reason, close);
+      } catch (err) {
+        ctx.log(`Auto-switch to "${target?.label}" failed: ${(err as Error).message}`);
+        return false;
+      }
+    }),
+    vscode.commands.registerCommand('tagTeam.releaseUsageLimit', guarded(releaseUsageLimit)),
+    // Usado pelo controller quando a conta ativa atinge o limite.
+    vscode.commands.registerCommand('tagTeam.internal.lockForUsageCap', guarded(async (meta) => meta && lockForUsageCap(meta))),
   ];
 }

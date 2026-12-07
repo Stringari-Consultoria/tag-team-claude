@@ -13,6 +13,8 @@ Share one machine, keep separate Claude Code logins. Save each person's account 
 - **Add an account** without logging anyone out. The extension runs `claude auth login` and saves the new account when the browser login finishes.
 - **Usage limits per account:** the 5-hour session window and the weekly window (plus weekly Opus/Sonnet when your plan has them), with live reset countdowns and a 7-day chart of time used on the machine.
 - **Usage alerts** at 80% and 95%, plus a notice when the 5-hour window frees up. When your account is at its limit, Tag Team can suggest another account **of the same person**. It never suggests a teammate's account: rotating other people's accounts to dodge limits goes against Anthropic's terms.
+- **Usage cap per account:** limit how much of the plan an account may use, per window (for example, 80% of the 5-hour session), from **Usage limit…** in the account's ⋯ menu. A few points before the cap, Tag Team warns with an **Allow more** button. At the cap, Claude Code is logged out of the account and its open sessions are closed until the window resets, someone clicks **Allow more** (valid until the window resets), or another account is picked. The cap syncs to your other machines.
+- **Auto-switch between your own accounts (optional, off by default):** with `tagTeam.autoSwitch.mode`, Tag Team moves Claude Code between accounts **of the same owner** by itself. `atLimit` switches when the active account runs out of room; `smart` also switches ahead of time to spend first the capacity that renews soonest. Each account gets a score: the free room in the 5-hour and weekly windows, weighted by how much of each window has already passed, so room about to be lost on renewal counts most and a window that hasn't started counts nothing. **Show Auto-Switch Ranking** shows the order and why each account is in or out. Accounts of other people are never used, and a PIN-protected account is only used if the active one has a PIN too. Open sessions keep the previous account until restarted, except when it passed its own usage cap.
 - **PIN and auto-lock:** switching to a PIN-protected account asks for the PIN. After 30 minutes away from every VS Code window, the account locks itself, and Claude Code stays logged out until someone unlocks it.
 - **Private history per account (optional):** conversations (`/resume`), prompt history, checkpoints, plans and todos become separate per account. Nothing is deleted, and turning it off brings the history back.
 - **Close stale sessions:** an open Claude Code session keeps the previous account and can write it back when it refreshes its token. Tag Team can close those sessions for you, and it detects and repairs a swapped login.
@@ -60,6 +62,9 @@ Refresh tokens last about 30 days. The active account is refreshed by Claude Cod
 | `tagTeam.alerts.enabled` | `true` | Notify when crossing usage thresholds |
 | `tagTeam.alerts.thresholds` | `[80, 95]` | Thresholds, in % |
 | `tagTeam.alerts.notifyReset` | `true` | Notify when the 5-hour window frees up |
+| `tagTeam.usageLimit.warnBefore` | `10` | Warn this many percentage points before an account's own usage cap |
+| `tagTeam.autoSwitch.mode` | `off` | Switch between accounts of the same owner by itself: `off`, `atLimit` or `smart` |
+| `tagTeam.autoSwitch.minRoom` | `5` | Room (percentage points, per window) an account needs to count as usable |
 | `tagTeam.sync.enabled` | `true` | Sync the account list and project preferences via Settings Sync (never tokens) |
 | `tagTeam.projects.roots` | `[]` | Folders where you keep your projects (Projects tab) |
 | `tagTeam.projects.openInNewWindow` | `false` | Open projects in a new window by default |

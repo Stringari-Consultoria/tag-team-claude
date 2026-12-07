@@ -2,7 +2,7 @@
   "name": "tag-team-claude",
   "displayName": "Tag Team — Account Switcher for Claude Code",
   "description": "%ext.description%",
-  "version": "0.10.4",
+  "version": "0.11.0",
   "publisher": "StringariConsultoriaemTecnologia",
   "license": "MIT",
   "icon": "resources/icon.png",
@@ -169,6 +169,24 @@
         "icon": "$(output)"
       },
       {
+        "command": "tagTeam.setUsageLimit",
+        "title": "%cmd.setUsageLimit%",
+        "category": "%category%",
+        "icon": "$(dashboard)"
+      },
+      {
+        "command": "tagTeam.releaseUsageLimit",
+        "title": "%cmd.releaseUsageLimit%",
+        "category": "%category%",
+        "icon": "$(unlock)"
+      },
+      {
+        "command": "tagTeam.showAutoSwitchRanking",
+        "title": "%cmd.showAutoSwitchRanking%",
+        "category": "%category%",
+        "icon": "$(list-ordered)"
+      },
+      {
         "command": "tagTeam.accountActions",
         "title": "%cmd.accountActions%",
         "category": "%category%"
@@ -312,6 +330,16 @@
         "title": "%cmd.openLogFile%",
         "category": "%category%",
         "icon": "$(file-text)"
+      },
+      {
+        "command": "tagTeam.internal.lockForUsageCap",
+        "title": "%cmd.internal.lockForUsageCap%",
+        "category": "%category%"
+      },
+      {
+        "command": "tagTeam.internal.autoSwitch",
+        "title": "%cmd.internal.autoSwitch%",
+        "category": "%category%"
       }
     ],
     "viewsContainers": {
@@ -356,6 +384,11 @@
           "group": "1_switch@1"
         },
         {
+          "command": "tagTeam.showAutoSwitchRanking",
+          "when": "view == tagTeam.accountsView",
+          "group": "1_switch@3"
+        },
+        {
           "command": "tagTeam.saveCurrent",
           "when": "view == tagTeam.accountsView",
           "group": "1_switch@2"
@@ -369,6 +402,11 @@
           "command": "tagTeam.terminateSessions",
           "when": "view == tagTeam.accountsView",
           "group": "2_security@2"
+        },
+        {
+          "command": "tagTeam.setUsageLimit",
+          "when": "view == tagTeam.accountsView",
+          "group": "2_security@4"
         },
         {
           "command": "tagTeam.enablePrivateHistory",
@@ -455,6 +493,14 @@
         },
         {
           "command": "tagTeam.internal.switchToAccount",
+          "when": "false"
+        },
+        {
+          "command": "tagTeam.internal.lockForUsageCap",
+          "when": "false"
+        },
+        {
+          "command": "tagTeam.internal.autoSwitch",
           "when": "false"
         },
         {
@@ -625,6 +671,35 @@
           "type": "boolean",
           "default": true,
           "description": "%cfg.notifyReset%"
+        },
+        "tagTeam.usageLimit.warnBefore": {
+          "type": "number",
+          "default": 10,
+          "minimum": 0,
+          "maximum": 50,
+          "markdownDescription": "%cfg.usageLimitWarn%"
+        },
+        "tagTeam.autoSwitch.mode": {
+          "type": "string",
+          "enum": [
+            "off",
+            "atLimit",
+            "smart"
+          ],
+          "default": "off",
+          "enumDescriptions": [
+            "%cfg.autoSwitch.off%",
+            "%cfg.autoSwitch.atLimit%",
+            "%cfg.autoSwitch.smart%"
+          ],
+          "markdownDescription": "%cfg.autoSwitch%"
+        },
+        "tagTeam.autoSwitch.minRoom": {
+          "type": "number",
+          "default": 5,
+          "minimum": 0,
+          "maximum": 50,
+          "markdownDescription": "%cfg.autoSwitchMinRoom%"
         },
         "tagTeam.preferredAccount": {
           "type": "string",

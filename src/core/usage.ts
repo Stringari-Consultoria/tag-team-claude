@@ -83,6 +83,14 @@ export function createUsageFetcher(fetchImpl: typeof fetch = fetch, timeoutMs = 
   };
 }
 
+/**
+ * Identifica a janela para deduplicar avisos. A API devolve o `resets_at` com variação de
+ * milissegundos entre leituras (ex.: 21:09:59.850 e 21:10:00.081), então arredonda para o minuto.
+ */
+export function windowId(resetsAt: number | undefined): string {
+  return resetsAt === undefined ? 'none' : String(Math.round(resetsAt / 60_000));
+}
+
 /** Janela já resetou desde a última leitura: o valor guardado não vale mais. */
 export function hasReset(w: UsageWindow, now = Date.now()): boolean {
   return w.resetsAt !== undefined && w.resetsAt <= now;

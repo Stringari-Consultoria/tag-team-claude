@@ -17,7 +17,7 @@ import { findClaudeProcesses } from './core/processGuard';
 import { createProfileIdentifier } from './core/profile';
 import { Switcher, type ActiveState } from './core/switcher';
 import { createTokenRefresher } from './core/tokenRefresh';
-import { createUsageFetcher, UsageCache } from './core/usage';
+import { createUsageFetcher, UsageCache, windowId } from './core/usage';
 import { UsageService } from './core/usageService';
 import { capBreach, capNear, CapReleases, hasCaps } from './core/usageCap';
 import { decideAutoSwitch, type AutoSwitchMode } from './core/autoSwitch';
@@ -384,7 +384,7 @@ export function activate(context: vscode.ExtensionContext): void {
     if (!at) return;
     resetTimer = setTimeout(
       async () => {
-        const key = `reset|${meta.id}|${at}`;
+        const key = `reset|${meta.id}|${windowId(at)}`;
         if (alertsSent().has(key)) return;
         await markSent([key]);
         void vscode.window.showInformationMessage(vscode.l10n.t('The 5-hour window of "{0}" is free again.', meta.label));
@@ -397,7 +397,10 @@ export function activate(context: vscode.ExtensionContext): void {
   // ---------- limite de uso por conta ----------
 
   let enforcing = false;
-  /** Conta ativa no limite: bloqueia. Perto do limite: avisa uma vez por janela. */
+  /**
+   * Conta ativa no limite e sem outra conta para trocar (a troca vem antes, em maybeAutoSwitch): bloqueia.
+   * Perto do limite: avisa uma vez por janela.
+   */
   async function enforceUsageCap(): Promise<void> {
     const meta = activeMeta();
     if (enforcing || ctx.loginInProgress || !meta || !hasCaps(meta.usageCap)) return;
@@ -409,9 +412,9 @@ export function activate(context: vscode.ExtensionContext): void {
         return;
       }
       const near = capNear(statuses);
-      // Com troca automática e outra conta disponível, ela troca antes do limite: aviso seria ruído.
-      if (!near || (autoMode() !== 'off' && autoSwitchRanks(ctx, meta).some((r) => !r.ineligible))) return;
-      const key = `capNear|${meta.id}|${near.key}|${near.resetsAt ?? 'none'}|${near.cap}`;
+      // Com outra conta disponível, no limite ela troca sozinha (não desloga): o aviso seria ruído.
+      if (!near || autoSwitchRanks(ctx, meta).some((r) => !r.ineligible)) return;
+      const key = `capNear|${meta.id}|${near.key}|${windowId(near.resetsAt)}|${near.cap}`;
       if (alertsSent().has(key)) return;
       await markSent([key]);
       logger.info(`Usage limit warning: "${meta.label}" ${near.key} at ${Math.round(near.pct)}% of its ${near.cap}% limit`);
@@ -452,7 +455,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     if (capBreach(capStatusesOf(ctx, meta))) {
       // Bloqueada porque não havia outra conta; se surgiu uma (janela dela renovou), troca para ela.
-      const best = autoMode() !== 'off' ? autoSwitchRanks(ctx, meta).find((r) => !r.ineligible) : undefined;
+      const best = autoSwitchRanks(ctx, meta).find((r) => !r.ineligible);
       if (best) await runAutoSwitch(meta, best.account, 'limit', false);
       return;
     }
@@ -469,17 +472,25 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const autoMode = () => config().get<AutoSwitchMode>('autoSwitch.mode', 'off');
 
-  /** Decide e troca se for o caso. True se trocou. */
+  /**
+   * Decide e troca se for o caso. True se trocou. A conta que atinge o limite próprio troca para a
+   * melhor do ranking mesmo com a troca automática desligada; só é deslogada se não houver outra.
+   */
   async function maybeAutoSwitch(): Promise<boolean> {
     const mode = autoMode();
     const meta = activeMeta();
-    if (mode === 'off' || !meta || ctx.loginInProgress || !usageEnabled()) return false;
-    const decision = decideAutoSwitch(autoSwitchRanks(ctx, meta), mode);
+    if (!meta || ctx.loginInProgress || !usageEnabled()) return false;
+    const breach = capBreach(capStatusesOf(ctx, meta));
+    if (mode === 'off' && !breach) return false;
+    const ranks = autoSwitchRanks(ctx, meta);
+    const decision = decideAutoSwitch(ranks, mode === 'off' ? 'atLimit' : mode);
     if (!decision) return false;
     const last = context.globalState.get<number>(LAST_AUTO_SWITCH_KEY) ?? 0;
     if (decision.reason === 'expiring' && Date.now() - last < SMART_COOLDOWN_MS) return false;
-    // Estourou o limite próprio: as sessões são fechadas, senão continuariam gastando acima dele.
-    const close = !!capBreach(capStatusesOf(ctx, meta));
+    // Saindo por causa do limite próprio: as sessões são fechadas, senão continuariam gastando acima dele.
+    const minRoom = Math.max(0, config().get<number>('autoSwitch.minRoom', 5));
+    const active = ranks.find((r) => r.ineligible === 'active');
+    const close = !!breach || (decision.reason === 'limit' && !!active?.rooms.some((r) => r.limit < 100 && r.room < minRoom));
     return runAutoSwitch(meta, decision.target.account, decision.reason, close);
   }
 

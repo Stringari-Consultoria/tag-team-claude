@@ -767,20 +767,34 @@ export function registerCommands(ctx: CommandContext): vscode.Disposable[] {
     const locked = await switcher.lock('usageCap');
     if (!locked || locked.id !== meta.id) return;
     const closed = processes.length ? await closeSessions(processes) : 0;
+    // Uma sessão encerrada pode gravar o login de volta ao sair: bloqueia de novo se voltou.
+    const after = await switcher.state();
+    if (after.kind === 'ok' && after.meta.id === meta.id) await switcher.lock('usageCap');
     ctx.log(`Locked "${meta.label}": ${breach.key} at ${Math.round(breach.pct)}% reached its ${breach.cap}% limit; closed ${closed} session(s)`);
     await ctx.refresh();
+    // Sem conta para trocar (a troca pelo ranking vem antes do bloqueio): diz por quê.
+    const others = autoSwitchRanks(ctx, meta).filter((r) => r.ineligible !== 'active');
+    const noOwner = others.length > 0 && others.every((r) => r.ineligible === 'noOwner' || r.ineligible === 'otherOwner');
+    const why = noOwner
+      ? vscode.l10n.t('To switch to another of your accounts instead of logging out, give them the same owner (⋯ → Set owner).')
+      : others.length
+        ? vscode.l10n.t('No other account has room left right now.')
+        : '';
     const allow = vscode.l10n.t('Allow more');
     const other = vscode.l10n.t('Switch account');
+    const owner = vscode.l10n.t('Set owner');
     // Sem await: a notificação pode ficar aberta por muito tempo e o controller não deve esperar por ela.
     void vscode.window
       .showWarningMessage(
-        `${vscode.l10n.t('"{0}" reached its usage limit and Claude Code was logged out of it ({1} session(s) closed).', meta.label, closed)} ${describeCap(breach)}`,
+        [vscode.l10n.t('"{0}" reached its usage limit and Claude Code was logged out of it ({1} session(s) closed).', meta.label, closed), describeCap(breach), why].filter(Boolean).join(' '),
         allow,
         other,
+        ...(noOwner ? [owner] : []),
       )
       .then((choice) => {
         if (choice === allow) void guarded(async () => void (await allowOverLimit(meta)))();
         if (choice === other) void guarded(switchAccount)();
+        if (choice === owner) void guarded(async () => setOwner(meta))();
       });
   }
 

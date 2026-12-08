@@ -1,4 +1,4 @@
-import { hasReset, type UsageCache, type UsageKey, type UsageSnapshot } from './usage';
+import { hasReset, windowId, type UsageCache, type UsageKey, type UsageSnapshot } from './usage';
 import { tokenHealth, type AccountMeta } from './vault';
 
 export interface ThresholdAlert {
@@ -14,7 +14,7 @@ const ALERT_KEYS: UsageKey[] = ['fiveHour', 'sevenDay'];
 
 /** Chave de deduplicação: um alerta por limiar, por janela (resetsAt identifica a janela). */
 export function alertKey(a: Pick<ThresholdAlert, 'accountId' | 'key' | 'threshold' | 'resetsAt'>): string {
-  return `${a.accountId}|${a.key}|${a.resetsAt ?? 'none'}|${a.threshold}`;
+  return `${a.accountId}|${a.key}|${windowId(a.resetsAt)}|${a.threshold}`;
 }
 
 /**

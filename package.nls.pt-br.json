@@ -94,7 +94,7 @@
   "cmd.showAutoSwitchRanking": "Mostrar ranking da troca automática",
   "cmd.internal.autoSwitch": "Troca automática de conta (interno)",
   "cfg.autoSwitch": "Troca o Claude Code entre contas **da mesma pessoa** (mesmo dono, definido em **Definir dono**) automaticamente. Contas de outras pessoas nunca são usadas: revezar contas alheias para fugir de limite vai contra os termos da Anthropic. Sessões abertas continuam na conta anterior até serem reiniciadas, exceto quando ela passou do limite próprio (aí são fechadas). Use **Mostrar ranking da troca automática** para ver a ordem.",
-  "cfg.autoSwitch.off": "Nunca troca sozinho.",
+  "cfg.autoSwitch.off": "Sem troca proativa nem troca no limite do plano. Uma conta que atinge o limite próprio ainda troca para a melhor do ranking (só é deslogada se não houver nenhuma).",
   "cfg.autoSwitch.atLimit": "Troca quando a conta ativa fica sem folga (limite do plano ou limite próprio), para a conta cuja capacidade livre renova antes.",
   "cfg.autoSwitch.smart": "Também troca antes, para gastar primeiro a capacidade que renova mais cedo (5h e semanal), no máximo a cada 20 minutos.",
   "cfg.autoSwitchMinRoom": "Pontos percentuais de folga que uma conta precisa em cada janela (5h e semanal, até o limite próprio dela) para contar como utilizável. A conta ativa troca quando fica com menos."

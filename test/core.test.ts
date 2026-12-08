@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BACKUP_SUFFIX, patchOauthAccount, readClaudeUsageCache, readCredentials, readOauthAccount, type ClaudeUsageCache, type CredentialsFile, type OauthAccount } from '../src/core/claudeFiles';
-import { hasReset, parseUsage, UsageCache, type FetchUsage } from '../src/core/usage';
+import { hasReset, parseUsage, UsageCache, windowId, type FetchUsage } from '../src/core/usage';
 import { UsageService } from '../src/core/usageService';
 import { createTokenRefresher, type RefreshTokens } from '../src/core/tokenRefresh';
 import { KeepAlive } from '../src/core/keepAlive';
@@ -783,7 +783,21 @@ describe('alertas de limite', () => {
 
     // Janela nova (outro resetsAt): pode avisar de novo.
     expect(thresholdAlerts('a', snap(85, 10, now + 7200_000), [80, 95], sent, now).alerts[0].threshold).toBe(80);
-    expect(alertKey({ accountId: 'a', key: 'fiveHour', threshold: 80, resetsAt: 5 })).toBe('a|fiveHour|5|80');
+    expect(alertKey({ accountId: 'a', key: 'fiveHour', threshold: 80, resetsAt: 5 * 60_000 })).toBe('a|fiveHour|5|80');
+  });
+
+  it('a mesma janela com resets_at variando em milissegundos não repete o aviso', () => {
+    // Valores reais da API em leituras seguidas da mesma janela de 5h.
+    expect(windowId(1796764199549)).toBe(windowId(1796764200081));
+    expect(windowId(1796764199850)).toBe(windowId(1796764200199));
+    expect(windowId(1796764200000)).not.toBe(windowId(1796764200000 + 3600_000));
+    expect(windowId(undefined)).toBe('none');
+    const sent = new Set<string>();
+    const at = (ms: number) => ({ fetchedAt: now, windows: { fiveHour: { utilization: 85, resetsAt: ms } } });
+    const first = thresholdAlerts('a', at(now + 3600_000 - 150), [80], sent, now);
+    first.seen.forEach((k) => sent.add(k));
+    expect(first.alerts).toHaveLength(1);
+    expect(thresholdAlerts('a', at(now + 3600_000 + 81), [80], sent, now).alerts).toEqual([]);
   });
 
   it('lembrete de reset só quando a janela chegou perto do limite', () => {

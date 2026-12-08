@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.1
+- **At its usage cap, an account now switches instead of logging out:** Claude Code moves to the best-ranked account of the same owner, even with `tagTeam.autoSwitch.mode` off. Open sessions are closed, because otherwise they would keep spending above the cap. The account is logged out only when no other account is available. The notice then says why, for example when the accounts have no owner set, with a **Set owner** button.
+- **Fix:** the "close to the usage limit" notice, and the 80%/95% alerts, could repeat every couple of minutes for the same window. The usage API returns the window's reset time with a few milliseconds of jitter between reads, so it is now rounded to the minute.
+- **Fix:** a Claude Code session closed at the cap could write the login back as it exited. Tag Team now checks and locks again.
+
 ## 0.11.0
 - **Usage cap per account:** set how much of the plan an account may use, per window (5-hour session and/or weekly, 1–99%), from **Usage limit…** in the account's ⋯ menu or the **Set Usage Limit for an Account** command. The cap syncs to your other machines like the nickname and owner.
   - A few points before the cap (`tagTeam.usageLimit.warnBefore`, default 10), Tag Team warns with an **Allow more** button.

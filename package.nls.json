@@ -94,7 +94,7 @@
   "cmd.showAutoSwitchRanking": "Show Auto-Switch Ranking",
   "cmd.internal.autoSwitch": "Auto-Switch Account (internal)",
   "cfg.autoSwitch": "Switch Claude Code between accounts **of the same person** (same owner, set with **Set owner**) automatically. Accounts of other people are never used: rotating other people's accounts to dodge limits goes against Anthropic's terms. Open sessions keep the previous account until restarted, except when it passed its own usage limit (then they are closed). Run **Show Auto-Switch Ranking** to see the order.",
-  "cfg.autoSwitch.off": "Never switch by itself.",
+  "cfg.autoSwitch.off": "No proactive switching and no switching at the plan limit. An account that reaches its own usage limit still moves to the best-ranked account (it is logged out only when there is none).",
   "cfg.autoSwitch.atLimit": "Switch when the active account runs out of room (plan limit or its own usage limit), to the account whose free capacity renews soonest.",
   "cfg.autoSwitch.smart": "Also switch ahead of time to spend first the capacity that renews soonest (5-hour and weekly), at most once every 20 minutes.",
   "cfg.autoSwitchMinRoom": "Percentage points of room an account needs in each window (5-hour and weekly, up to its own usage limit) to count as usable. The active account switches away when it has less."
